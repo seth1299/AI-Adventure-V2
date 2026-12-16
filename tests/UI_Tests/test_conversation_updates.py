@@ -94,7 +94,7 @@ class ConversationUpdateTests(QtTestCase):
                      "speaker_id": "player_character", "speaker_role": "player", "voice_id": "am_adam"},
                     {"anchor_text": '"Who is after you?"', "speaker_name": "Ghum Schue",
                      "speaker_id": "ghum_schue", "voice_id": "am_adam"},
-                    {"anchor_text": '"I do not know."', "speaker_name": "Mandel Cole",
+                    {"anchor_text": 'I do not know.', "speaker_name": "Mandel Cole",
                      "speaker_id": "mandel", "voice_id": "am_michael"},
                 ],
             )
@@ -119,6 +119,7 @@ class ConversationUpdateTests(QtTestCase):
                                  "Profile picture of You")
                 self.assertIsNotNone(row.findChild(QPushButton, "conversationRegenerate"))
             self.assertEqual(rows[2].findChild(QTextEdit).toPlainText(), "He takes a seat.")
+            self.assertEqual(rows[4].findChild(QTextEdit).toPlainText(), '"I do not know."')
             self.assertEqual(rows[4].findChild(QLabel, "conversationSpeakerPortrait").accessibleName(),
                              "Profile picture of Mandel Cole")
 

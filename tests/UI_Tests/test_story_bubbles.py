@@ -72,6 +72,21 @@ class StoryBubbleTests(unittest.TestCase):
         self.assertEqual(segments[0]["speaker_name"], "")
         self.assertEqual(segments[0]["content"], '"Wait." A bell rings. "Wait."')
 
+    def test_speaker_cues_include_the_surrounding_quotes_from_saved_text(self) -> None:
+        ghost = {"speaker_name": "Ghost", "anchor_text": "Clear to the north. Move up."}
+        rosie = {"speaker_name": "Rosie", "anchor_text": "Good."}
+        sound = {"anchor_text": '"Clear to the north. Move up."', "filename": "Radio.wav", "position": "before"}
+        segments = split_story_bubble_segments(
+            'Ghost signals.\n\n"Clear to the north. Move up."\n\nRosie nods.\n\n\u201cGood.\u201d',
+            speaker_cues=[ghost, rosie], sound_effect_cues=[sound],
+        )
+        self.assertEqual([segment["speaker_name"] for segment in segments], ["", "Ghost", "", "Rosie"])
+        self.assertEqual([segment["content"] for segment in segments], [
+            "Ghost signals.", '"Clear to the north. Move up."', "Rosie nods.", "\u201cGood.\u201d",
+        ])
+        self.assertEqual(segments[1]["speaker_cues"], [{**ghost, "anchor_text": '"Clear to the north. Move up."'}])
+        self.assertEqual(segments[1]["sound_effect_cues"], [sound])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from ai_adventure.template_images import normalize_template_images
 from ai_adventure.locations import MAP_COORDINATE_RULE
-from ai_adventure.character_identity import normalize_character_age, resolve_character_species
+from ai_adventure.character_identity import normalize_character_age, normalize_character_measurements, resolve_character_species
 from ai_adventure.world_species import WORLD_SPECIES_RULE, normalize_world_species
 
 from ai_adventure.skills.attributes import starting_skill_attribute
@@ -43,7 +43,9 @@ from ai_adventure.currency import (
 from ai_adventure.narration_preferences import normalize_narration_preferences
 from ai_adventure.magic import normalize_magic_setup
 from ai_adventure.items import normalize_item_metadata
-from ai_adventure.story_preferences import FIGHTING_FOCUS_INSTRUCTIONS, normalize_fighting_preferences
+from ai_adventure.story_preferences import (
+    FIGHTING_FOCUS_INSTRUCTIONS, normalize_fighting_preferences, normalize_game_genres,
+)
 from ai_adventure.survival import SURVIVAL_RULE, normalize_survival_setup
 from ai_adventure.inventory_storage import NEW_GAME_STORAGE_RULE
 
@@ -248,7 +250,7 @@ def normalize_new_game_setup(raw_setup: Any) -> dict[str, Any]:
 
     start_location = _clean_text(raw_setup.get("start_location"))
     opening_scene_request = _clean_text(raw_setup.get("opening_scene_request"))
-    specified_genre = _clean_text(
+    specified_genre = normalize_game_genres(
         raw_setup.get("specified_genre", raw_setup.get("genre"))
     )
     game_style = _clean_text(raw_setup.get("game_style"))
@@ -344,6 +346,7 @@ def normalize_new_game_setup(raw_setup: Any) -> dict[str, Any]:
             "pronouns": normalize_character_pronouns(character.get("pronouns")),
             "species": resolve_character_species(character.get("species"), world_species),
             "age": normalize_character_age(character.get("age")),
+            **normalize_character_measurements(character),
             "appearance": _clean_text(character.get("appearance")),
             "backstory": _clean_text(character.get("backstory")),
             "notes": _clean_text(character.get("notes")),
@@ -669,8 +672,11 @@ def build_new_game_setup_packet(
                 "setup.starting_locations row, including when its suggestion-mode "
                 "name changes. Fill blank "
                 "name, location, or description fields with fitting specifics. "
-                "Suggestion-mode NPC names are placeholders: replace them with fresh "
-                "proper names; preserve names only for exact-mode rows. Every NPC "
+                "Keep supplied proper names, nicknames, and callsigns, such as Ellen, "
+                "Rosie, or Ghost, even in Suggestion mode. In Suggestion mode, turn "
+                "bare role labels such as Healer or Guild Contact into fresh proper names. "
+                "Keep nonblank names in Exact mode. Description mode independently "
+                "controls public_description. Every NPC "
                 "must include non-empty gender_identity, age, species, and "
                 "player_facing_information. Keep public_description (observable "
                 "appearance, role, or behavior) distinct from "
@@ -684,6 +690,15 @@ def build_new_game_setup_packet(
                 "hidden identities, motives, mystery solutions, off-screen plans, "
                 "and other concealed truths in the dedicated gm_secrets setup "
                 "field; never place those truths in player-facing setup fields."
+            ),
+            "starting_party": (
+                "For every NPC in setup.starting_party_npc_ids, set party_combat_style "
+                "to a short summary of their usable capabilities, and party_skills to "
+                "a list of concrete skills. List each worn or readied item in "
+                "party_equipment with name, category, quantity, weight_lb per unit, "
+                "and equipment_slot. Include the gear established in their description. "
+                "Use an empty equipment list only for an explicitly gearless ally. "
+                "starting_items contains player gear only."
             ),
             "gm_secrets": (
                 "A GM secret must be unknown to both the player and the Player "
@@ -927,6 +942,8 @@ def build_new_game_setup_packet(
                 "required_tool_item_names arrays for recipe-wide or stage-specific "
                 "tools. Use exact item UUIDs copied from known catalog entries; "
                 "Python is authoritative for generating missing result IDs. "
+                "Use result_item_description for a short inventory description of "
+                "the finished item itself. Keep process details in recipe notes. "
                 "value_base_units as a reasonable estimated result value in the "
                 "world's baseline currency unit."
             ),
@@ -972,6 +989,9 @@ def build_new_game_setup_packet(
                 + " " + SKILL_DESCRIPTION_RULE
             ),
             "starter_inventory": (
+                "Every item needs numeric weight_lb in pounds per quantity unit. "
+                "Preserve authored weights or estimate realistically. Use 0 only "
+                "for an actually weightless item. "
                 "Return finalized inventory in the starting_items field, never in "
                 "starting_inventory. There is no fixed minimum; there is no maximum count "
                 "of tracked possessions. Preserve every player-requested starter "
@@ -1841,10 +1861,13 @@ def _starter_item_with_metadata(
     base_item["storage_location"] = _normalize_starter_storage_location(
         raw_item.get("storage_location", metadata.get("storage_location", "actively_carried"))
     )
-    clean_metadata = normalize_item_metadata({**metadata, **raw_item}, name=str(base_item.get("name", "")), category=category)
+    clean_metadata = normalize_item_metadata(
+        {**metadata, **raw_item}, name=str(base_item.get("name", "")),
+        category=category, description=str(base_item.get("description", "")),
+    )
     base_item["moveable"] = clean_metadata["moveable"]
     base_item["storable"] = clean_metadata["storable"]
-    for field in ("weight_lb", "carrying_capacity_lb"):
+    for field in ("weight_lb", "carrying_capacity_lb", "equipment_slot"):
         if field in clean_metadata:
             base_item[field] = clean_metadata[field]
     if clean_metadata["item_type"] in {"Container", "Vehicle"}:

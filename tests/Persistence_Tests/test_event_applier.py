@@ -82,6 +82,7 @@ class EventApplierTests(unittest.TestCase):
                  "payload": {"recipe_id": repository.list_crafting_recipes()[0]["id"]}},
                 {"type": "StatusUpdatedEvent", "payload": {"location": "AUTO", "weather": "AUTO", "minutes_passed": 0}},
             ]
+            repository.capture_message_snapshot("crafting-turn")
             applier = EventApplier(repository, message_id="crafting-turn")
             result = applier.apply_events(events)[0]
             self.assertEqual(result.status, "applied")
@@ -90,6 +91,10 @@ class EventApplierTests(unittest.TestCase):
             self.assertEqual(repository.get_current_calendar_minute(), start + 60)
             self.assertEqual(repository.survival_status()["thirst"], 92)
             self.assertEqual(next(item["quantity"] for item in repository.list_inventory_items() if item["name"] == "Yarn"), 1)
+            update, = repository.list_history(kinds=("crafting_update",))
+            self.assertEqual(update["turn_id"], "crafting-turn")
+            self.assertIn("Crafted", update["content"])
+            self.assertTrue(repository.has_message_snapshot("crafting-turn"))
 
     def test_party_inventory_events_are_owner_scoped_and_track_equipment(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

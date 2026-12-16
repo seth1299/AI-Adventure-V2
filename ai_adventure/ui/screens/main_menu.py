@@ -9,7 +9,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 class MainMenuScreen(QWidget):
-    """Main Menu with New Game, Load Game, and Settings actions."""
+    """Main Menu with new-game, save, settings, and Help actions."""
 
     def __init__(
         self,
@@ -20,6 +20,7 @@ class MainMenuScreen(QWidget):
         on_templates,
         *,
         on_saved_characters=None,
+        on_help=None,
         save_service: SaveGameService | None = None,
         application_name: str = "AI Adventure",
         new_game_label: str = "New Game",
@@ -32,6 +33,7 @@ class MainMenuScreen(QWidget):
             on_load_game: Callback for loading a save by database path.
             on_settings: Callback for opening app-level settings.
             on_templates: Callback for managing reusable new-game templates.
+            on_help: Callback for opening the application reference.
         """
 
         super().__init__()
@@ -47,8 +49,8 @@ class MainMenuScreen(QWidget):
         title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_label.setStyleSheet("font-size: 32px; font-weight: bold;")
 
-        new_game_button = QPushButton(new_game_label)
-        new_game_button.clicked.connect(self._handle_new_game)
+        self.new_game_button = QPushButton(new_game_label)
+        self.new_game_button.clicked.connect(self._handle_new_game)
 
         self.save_combo = QComboBox()
         self.save_combo.currentIndexChanged.connect(
@@ -67,6 +69,11 @@ class MainMenuScreen(QWidget):
         self.settings_button = QPushButton("Settings")
         self.settings_button.clicked.connect(self.on_settings)
 
+        self.help_button = QPushButton("Help")
+        if on_help is not None:
+            self.help_button.clicked.connect(on_help)
+        self.help_button.setVisible(on_help is not None)
+
         self.templates_button = QPushButton("New Game Templates")
         self.templates_button.clicked.connect(self.on_templates)
         self.templates_button.setVisible(show_templates)
@@ -80,10 +87,11 @@ class MainMenuScreen(QWidget):
         layout.addWidget(title_label)
         layout.addSpacing(30)
 
-        layout.addWidget(new_game_button)
+        layout.addWidget(self.new_game_button)
         layout.addWidget(self.templates_button)
         layout.addWidget(self.saved_characters_button)
         layout.addWidget(self.settings_button)
+        layout.addWidget(self.help_button)
 
         layout.addSpacing(30)
         layout.addWidget(QLabel("Existing Saves:"))

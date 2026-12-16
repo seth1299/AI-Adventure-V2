@@ -4,7 +4,7 @@ from ai_adventure.ui.common import *  # noqa: F401,F403
 from ai_adventure.ui.dialogues import *  # noqa: F401,F403
 from PySide6.QtWidgets import QGraphicsOpacityEffect
 from ai_adventure.inventory_sorting import inventory_row_weight
-from ai_adventure.inventory_storage import inventory_access, is_container, is_vehicle, move_error, metadata as storage_metadata
+from ai_adventure.inventory_storage import inventory_access, inventory_item_base_name, is_container, is_vehicle, move_error, metadata as storage_metadata
 
 
 class InventoryMoveDialog(QDialog):
@@ -260,8 +260,9 @@ class InventoryLocationPanel(QGroupBox):
             quantity = max(0, _safe_int(item.get("quantity", 0), 0))
             unit = str(item.get("quantity_unit", "each") or "each")
             category = str(item.get("category", "Item") or "Item")
+            base_name = inventory_item_base_name(item)
             display_name = _inventory_item_display_name(
-                item.get("name", "Unnamed Item"),
+                base_name,
                 quantity,
                 unit,
             )
@@ -294,7 +295,7 @@ class InventoryLocationPanel(QGroupBox):
             item_id = str(item.get("id", ""))
             checkbox = QCheckBox()
             checkbox.setObjectName("inventoryItemSelection")
-            checkbox.setAccessibleName(f"Select {item.get('name', 'item')} for moving")
+            checkbox.setAccessibleName(f"Select {base_name or 'item'} for moving")
             selectable = bool(item_id) and item.get("available") is not False and storage_metadata(item).get("moveable", True) is True
             checkbox.setEnabled(selectable)
             checkbox.setChecked(item_id in self._selected_item_ids)
@@ -333,7 +334,7 @@ class InventoryLocationPanel(QGroupBox):
             return max(0, _safe_int(item.get("quantity", 0), 0))
         if sort_field == "weight":
             return inventory_row_weight(item)
-        name = str(item.get("name", "")).strip().casefold()
+        name = inventory_item_base_name(item).strip().casefold()
         return name[:1] or "#"
 
 
@@ -358,6 +359,11 @@ class InventoryScreen(RepositoryBackedWidget):
         ] = {}
         self.location_panels: list[InventoryLocationPanel] = []
         self.currency_label = QLabel("Currency: 0")
+        self.equipment_combos: dict[str, QComboBox] = {}
+        self._changing_equipment = False
+        self._equipment_selection: dict[str, str] = {}
+        self.equipment_group = self._build_equipment_group()
+        self.equipment_group.setEnabled(False)
         self.carrying_label = QLabel()
         self.carrying_label.setWordWrap(True)
         self.move_selected_button = QPushButton("Move selected…")
@@ -380,16 +386,237 @@ class InventoryScreen(RepositoryBackedWidget):
         self.inventory_scroll.setWidget(self.inventory_panel_host)
 
         layout = QVBoxLayout()
-        layout.addWidget(QLabel("Inventory"))
-        layout.addWidget(self.currency_label)
-        layout.addWidget(self.carrying_label)
-        layout.addWidget(_button_row(self.move_selected_button, self.clear_selection_button, self.selection_label))
+        header = QHBoxLayout()
+        summary = QVBoxLayout()
+        summary.addWidget(QLabel("Inventory"))
+        summary.addWidget(self.currency_label)
+        summary.addWidget(self.carrying_label)
+        summary.addWidget(_button_row(self.move_selected_button, self.clear_selection_button, self.selection_label))
+        summary.addStretch()
+        header.addLayout(summary, 1)
+        header.addWidget(self.equipment_group, 1, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(header)
         layout.addWidget(self.inventory_scroll, 1)
 
         if self.playtesting_tools:
             layout.addWidget(self._build_playtesting_item_editor())
 
         self.setLayout(layout)
+
+    def _build_equipment_group(self) -> QGroupBox:
+        group = QGroupBox("Equipped Items")
+        group.setMaximumWidth(640)
+        grid = QGridLayout(group)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        tooltips = {
+            "Main Hand": "Hold a weapon or a portable container.",
+            "Off Hand": "Hold a one-handed weapon, a shield, or a portable container.",
+            "Back": "Wear a backpack or other back-worn container.",
+            "Belt": "Wear a tool belt or attach gear with a belt clip, clasp, or carabiner.",
+        }
+        rows_per_column = (len(EQUIPMENT_SLOTS) + 1) // 2
+        for index, slot in enumerate(EQUIPMENT_SLOTS):
+            column, row = divmod(index, rows_per_column)
+            combo = QComboBox()
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(9)
+            combo.setAccessibleName(slot)
+            combo.setAccessibleDescription(tooltips.get(slot, "Equipping armor fills every slot it covers."))
+            combo.currentIndexChanged.connect(lambda _index, slot=slot: self._equipment_changed(slot))
+            self.equipment_combos[slot] = combo
+            label = QLabel(slot)
+            label.setBuddy(combo)
+            grid.addWidget(label, row, column * 2)
+            grid.addWidget(combo, row, column * 2 + 1)
+        return group
+
+    def _refresh_equipment(self, repository: SaveRepository | None) -> None:
+        self.equipment_group.setEnabled(repository is not None)
+        items = repository.list_accessible_inventory_items() if repository else []
+        equipment = repository.get_player_equipment() if repository else empty_equipment()
+        self._populate_equipment_combos(items, equipment)
+
+    def _populate_equipment_combos(
+        self,
+        inventory_items: list[dict[str, Any]],
+        equipment: dict[str, str],
+    ) -> None:
+        """Reloads all equipment dropdown choices."""
+
+        used_counts = equipment_item_counts(equipment, inventory_items)
+
+        for slot, combo in self.equipment_combos.items():
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("None", "")
+            selected_name = str(equipment.get(slot, "") or "")
+
+            for item in inventory_items:
+                item_name = str(item.get("name", "") or "").strip()
+
+                if not item_name or not item_is_valid_for_slot(item, slot):
+                    continue
+
+                is_selected_here = item_name.casefold() == selected_name.casefold()
+                available_quantity = max(
+                    0,
+                    _safe_int(item.get("quantity", 0), 0)
+                    - used_counts.get(item_name.casefold(), 0),
+                )
+
+                if is_selected_here or available_quantity > 0 or is_container(item):
+                    combo.addItem(item_name, item_name)
+
+            _set_combo_to_data(combo, selected_name)
+            description = combo.accessibleDescription()
+            combo.setToolTip(f"{selected_name}\n{description}" if selected_name else description)
+            combo.blockSignals(False)
+
+        self._remember_equipment_selection()
+
+    def _equipment_changed(self, slot: str) -> None:
+        """Enforces equipment constraints when a dropdown changes."""
+
+        if self._changing_equipment:
+            return
+
+        repository = self.repository()
+        if repository is None:
+            return
+
+        selected_name = str(self.equipment_combos[slot].currentData() or "")
+        previous_name = self._equipment_selection.get(slot, "")
+        self._changing_equipment = True
+
+        try:
+            if previous_name and previous_name.casefold() != selected_name.casefold():
+                self._unequip_previous_item(previous_name)
+
+            selected_item = self._inventory_item_by_name(selected_name)
+
+            if selected_item is not None:
+                metadata = item_metadata(selected_item)
+
+                if is_container(selected_item):
+                    self._clear_item_from_equipment(selected_name)
+                    _set_combo_to_data(self.equipment_combos[slot], selected_name)
+                elif str(metadata.get("item_type", "")).casefold() == "armor":
+                    self._equip_armor_in_covered_slots(
+                        selected_name,
+                        list(metadata.get("covers_body_parts", [])),
+                    )
+
+            main_name = str(
+                self.equipment_combos["Main Hand"].currentData() or ""
+            )
+            main_item = self._inventory_item_by_name(main_name)
+            main_is_two_handed = (
+                main_item is not None
+                and item_metadata(main_item).get("weapon_hands") == "two-handed"
+            )
+
+            if main_is_two_handed:
+                off_hand_name = str(
+                    self.equipment_combos["Off Hand"].currentData() or ""
+                )
+
+                if slot == "Off Hand" and selected_name:
+                    raise ValueError("A two-handed weapon occupies both hands.")
+
+                if off_hand_name:
+                    self._clear_item_from_equipment(off_hand_name)
+
+            repository.set_player_equipment(
+                {equipment_slot: combo.currentData() or ""
+                 for equipment_slot, combo in self.equipment_combos.items()}
+            )
+        except ValueError as exc:
+            self._refresh_equipment(repository)
+            QMessageBox.warning(self, "Cannot change equipment", str(exc))
+            return
+        finally:
+            self._changing_equipment = False
+            self._remember_equipment_selection()
+
+        self.refresh()
+        self.notify_repository_changed()
+
+    def _unequip_previous_item(self, item_name: str) -> None:
+        """Clears every forced slot when the previous item was linked armor."""
+
+        item = self._inventory_item_by_name(item_name)
+
+        if (
+            item is not None
+            and str(item_metadata(item).get("item_type", "")).casefold() == "armor"
+        ):
+            self._clear_item_from_equipment(item_name)
+
+    def _equip_armor_in_covered_slots(
+        self,
+        item_name: str,
+        covered_slots: list[Any],
+    ) -> None:
+        """Equips one armor item into every slot its metadata covers."""
+
+        clean_slots = [
+            str(covered_slot)
+            for covered_slot in covered_slots
+            if str(covered_slot) in self.equipment_combos
+        ]
+        conflicting_items = {
+            str(self.equipment_combos[covered_slot].currentData() or "")
+            for covered_slot in clean_slots
+        }
+        conflicting_items.discard("")
+        conflicting_items = {
+            equipped_name
+            for equipped_name in conflicting_items
+            if equipped_name.casefold() != item_name.casefold()
+        }
+
+        for conflicting_item in conflicting_items:
+            self._clear_item_from_equipment(conflicting_item)
+
+        for covered_slot in clean_slots:
+            _set_combo_to_data(
+                self.equipment_combos[covered_slot],
+                item_name,
+            )
+
+    def _clear_item_from_equipment(self, item_name: str) -> None:
+        """Clears every slot currently occupied by the named item."""
+
+        folded_name = item_name.casefold()
+
+        for combo in self.equipment_combos.values():
+            equipped_name = str(combo.currentData() or "")
+
+            if equipped_name.casefold() == folded_name:
+                _set_combo_to_data(combo, "")
+
+    def _remember_equipment_selection(self) -> None:
+        """Stores the current dropdown state for the next user change."""
+
+        self._equipment_selection = {
+            slot: str(combo.currentData() or "")
+            for slot, combo in self.equipment_combos.items()
+        }
+
+    def _inventory_item_by_name(self, name: str) -> dict[str, Any] | None:
+        """Finds one current inventory item by name."""
+
+        repository = self.repository()
+
+        if repository is None or not name:
+            return None
+
+        for item in repository.list_accessible_inventory_items():
+            if str(item.get("name", "")).casefold() == name.casefold():
+                return item
+
+        return None
 
     def _build_playtesting_item_editor(self) -> QGroupBox:
         """Builds manual item controls used only by the Playtesting build."""
@@ -457,7 +684,7 @@ class InventoryScreen(RepositoryBackedWidget):
         general_form.addRow("Unit:", self.item_quantity_unit_input)
         general_form.addRow("Storage:", self.item_storage_location_combo)
         general_form.addRow("Weight per unit:", self.item_weight_input)
-        general_form.addRow("Cargo capacity / bag bonus:", self.item_capacity_input)
+        general_form.addRow("Cargo capacity:", self.item_capacity_input)
         general_form.addRow("Moveable:", self.item_moveable_checkbox)
         general_form.addRow("Storable:", self.item_storable_checkbox)
         general_form.addRow("Value (base units):", self.item_value_input)
@@ -498,12 +725,14 @@ class InventoryScreen(RepositoryBackedWidget):
 
         repository = self.repository()
 
+        self._refresh_equipment(repository)
         if repository is not self._selection_repository:
             self._move_selection.clear()
             self._selection_repository = repository
         self._update_move_selection()
         if repository is None:
             self.currency_label.setText("Currency: 0")
+            self.carrying_label.clear()
             self._inventory_items.clear()
             self._catalog_by_name.clear()
             self._replace_location_panels({})
@@ -513,13 +742,15 @@ class InventoryScreen(RepositoryBackedWidget):
         access = repository.inventory_access()
         load = repository.inventory_load()
         current_location = str(repository.get_state_value("location", "")).strip().casefold()
-        lines = [f"Carrying: {load['weight_lb']:g} / {load['capacity_lb']:g} lb (base {load['base_capacity_lb']:g} + containers {load['container_bonus_lb']:g}); remaining {load['remaining_lb']:g} lb"]
-        for key, cargo in load['cargo'].items():
+        lines = [f"Carrying: {load['weight_lb']:g} / {load['capacity_lb']:g} lb · {load['remaining_lb']:g} lb remaining"]
+        for key, cargo in load["cargo"].items():
             container_access = access.get(key, {})
-            if (container_access.get('known')
-                    and str(container_access.get('physical_location', '')).strip().casefold() == current_location
-                    and cargo['capacity_lb'] is not None and cargo['capacity_lb'] > 0):
-                lines.append(f"{cargo['name']}: {cargo['weight_lb']:g} / {cargo['capacity_lb']:g} lb cargo")
+            if (container_access.get("known")
+                    and str(container_access.get("physical_location", "")).strip().casefold() == current_location
+                    and (cargo["equipped"] or cargo["capacity_lb"])):
+                limit = f" / {cargo['capacity_lb']:g}" if cargo["capacity_lb"] is not None else ""
+                relief = " · equipped cargo excluded from carry weight" if cargo["equipped"] else ""
+                lines.append(f"{cargo['name']}: {cargo['weight_lb']:g}{limit} lb cargo{relief}")
         if load['unweighed_item_count']:
             lines.append(f"{load['unweighed_item_count']} inventory record(s) have unspecified weights; totals exclude those weights.")
         self.carrying_label.setText("\n".join(lines))
@@ -848,7 +1079,7 @@ class InventoryScreen(RepositoryBackedWidget):
         metadata = item_metadata(selected_item)
         item_type = str(metadata.get("item_type", "Item"))
         self._selected_item_name = selected_name
-        self.item_name_input.setText(selected_name)
+        self.item_name_input.setText(inventory_item_base_name(selected_item))
         _set_combo_to_data(self.item_type_combo, item_type)
         self.item_quantity_input.setValue(max(1, int(selected_item.get("quantity", 1))))
         self.item_quantity_unit_input.setText(str(selected_item.get("quantity_unit", "each")))
@@ -926,6 +1157,9 @@ class InventoryScreen(RepositoryBackedWidget):
 
         try:
             if self._selected_item_name:
+                selected_item = self._inventory_items.get(self._selected_item_name.casefold())
+                if selected_item is not None and name == inventory_item_base_name(selected_item):
+                    name = self._selected_item_name
                 repository.modify_inventory_item(
                     target_name=self._selected_item_name,
                     new_name=name,

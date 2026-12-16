@@ -1,4 +1,5 @@
 import json
+from base64 import b64encode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -11,13 +12,18 @@ from PySide6.QtWidgets import (
 )
 
 from ai_adventure.app.user_settings import DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE
+from ai_adventure.app.app_paths import AppPaths
 from ai_adventure.application.asset_generation_service import AssetGenerationService
 from ai_adventure.application.new_game_service import NewGameService
+from ai_adventure.core.state_manager import StateManager
 from ai_adventure.new_game_setup import build_new_game_setup_packet, normalize_new_game_setup
+from ai_adventure.new_game_templates import load_new_game_templates, resolve_template_character, setup_with_template_character
 from ai_adventure.persistence.save_repository import SaveRepository
 from ai_adventure.saved_characters import CHARACTER_PROFILE_FIELDS, SavedCharacterLibrary
 from ai_adventure.ui.saved_characters import SavedCharactersDialog
+from ai_adventure.ui.dialogues import NewGameTemplateManagerDialog
 from ai_adventure.ui.screens.character import CharacterScreen
+from ai_adventure.ui.widgets.character_identity import CharacterMeasurementInput
 from ai_adventure.ui.wizards.new_game import NewGameWizard
 from ai_adventure.ui.workers.visual_assets import _VisualAssetCoordinator
 from tests.qt_test_case import QtTestCase
@@ -96,6 +102,47 @@ class SavedCharacterTests(QtTestCase):
         with Image.open(AssetGenerationService.target_path(new_repo, portrait, coordinator.images_dir)) as image:
             self.assertEqual(image.getpixel((0, 0)), (44, 110, 178, 50))
 
+    def test_character_measurements_round_trip_from_wizard_to_save_and_library(self):
+        wizard = NewGameWizard(tts_enabled=False, saved_character_library=self.library)
+        wizard._load_character_profile(self.profile)
+        measurements = wizard.character_measurements
+        self.assertEqual(measurements.profile(), {
+            "height_cm": None, "height_unit": "ft/in", "weight_lb": None, "weight_unit": "lb",
+        })
+        measurements.height.amount.setValue(5)
+        measurements.height._inches.setValue(10)
+        measurements.weight.amount.setValue(150)
+        measurements.height.unit_combo.setCurrentIndex(1)
+        measurements.weight.unit_combo.setCurrentIndex(1)
+        self.assertEqual(measurements.height.display_text(), "177.8 cm")
+        self.assertEqual(measurements.weight.display_text(), "68.04 kg")
+        template = wizard.build_template_setup()
+        restored = NewGameWizard(template_setup=template, tts_enabled=False, saved_character_library=self.library)
+        restored_measurements = restored.character_measurements
+        self.assertEqual(restored_measurements.profile(), measurements.profile())
+        restored_measurements.height.unit_combo.setCurrentIndex(0)
+        self.assertEqual(restored_measurements.height.display_text(), "5 ft 10 in")
+        restored_measurements.height.unit_combo.setCurrentIndex(1)
+        self.assertEqual(restored_measurements.profile(), measurements.profile())
+
+        repo = NewGameService.create_repository(self.root / "saves", restored.build_setup())
+        repo.set_setting("player.health_current", 8)
+        screen = CharacterScreen(tts_enabled=False, saved_character_library=self.library)
+        screen.set_repository(repo)
+        self.assertEqual(screen.health_label.text(), f"8 / {repo.player_stats()['health_max']}")
+        self.assertEqual(screen.profile_height_label.text(), "177.8 cm")
+        self.assertEqual(screen.profile_weight_label.text(), "68.04 kg")
+        screen.measurements.height.amount.setValue(181)
+        player = StateManager(SaveRepository(repo.db_path)).load_state().player
+        self.assertEqual((player.height_cm, player.height_unit, player.weight_lb, player.weight_unit),
+                         (181, "cm", 150, "kg"))
+        self.assertEqual(player.health_current, 8)
+        with patch.object(QMessageBox, "information"), patch.object(QInputDialog, "getText", return_value=("", True)):
+            screen.save_character_button.click()
+        [saved] = self.library.list()
+        restored._load_character_profile(saved.profile)
+        self.assertEqual(restored.character_measurements.profile(), screen.measurements.profile())
+
     def test_wizard_creates_a_library_entry_and_updates_the_same_draft(self):
         wizard = NewGameWizard(tts_enabled=False, saved_character_library=self.library)
         wizard._load_character_profile(self.profile)
@@ -117,14 +164,24 @@ class SavedCharacterTests(QtTestCase):
         def enter_name(name, library_name=None):
             editor = self.app.activeModalWidget()
             editor.findChild(QLineEdit, "name").setText(name)
+            height, weight = editor.findChildren(CharacterMeasurementInput)
             if library_name is not None:
                 editor.findChild(QLineEdit, "library_name").setText(library_name)
+                self.assertEqual(height.display_text(), "170 cm")
+                self.assertEqual(weight.display_text(), "60 kg")
+            else:
+                height.unit_combo.setCurrentIndex(1)
+                height.amount.setValue(170)
+                weight.unit_combo.setCurrentIndex(1)
+                weight.amount.setValue(60)
             editor.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
 
         QTimer.singleShot(0, lambda: enter_name("Dorian"))
         dialog.create_button.click()
         [created] = self.library.list()
         self.assertEqual(created.profile["name"], "Dorian")
+        self.assertEqual((created.profile["height_cm"], created.profile["height_unit"]), (170, "cm"))
+        self.assertAlmostEqual(created.profile["weight_lb"], 132.277357, places=5)
         self.assertTrue(dialog.list_widget.item(0).text().startswith("Dorian  ·"))
 
         QTimer.singleShot(0, lambda: enter_name("Dorian Vale", "Dorian (Mason)"))
@@ -156,6 +213,109 @@ class SavedCharacterTests(QtTestCase):
         chooser.list_widget.setCurrentRow(1)
         chooser.use_button.click()
         self.assertEqual(chooser.selected_character.profile, mason)
+
+    def test_manager_duplicates_and_selects_an_independent_profile_with_portrait(self):
+        dialog = SavedCharactersDialog(self.library)
+        self.addCleanup(dialog.close)
+        self.assertFalse(dialog.duplicate_button.isEnabled())
+
+        profile = {**self.profile, "species": "Elf", "age": 35}
+        image_path = self.root / "portrait.png"
+        Image.new("RGBA", (16, 16), (44, 110, 178, 255)).save(image_path)
+        portrait = {
+            "subject_type": "player",
+            "display_name": profile["name"],
+            "png_base64": b64encode(image_path.read_bytes()).decode("ascii"),
+        }
+        source_id = self.library.save(profile, portrait, library_name="Mara (Courier)")
+        dialog._reload(source_id)
+        self.assertTrue(dialog.duplicate_button.isEnabled())
+        dialog.duplicate_button.click()
+
+        duplicate = dialog._current()
+        self.assertEqual(duplicate.display_name, "Mara (Courier) Copy")
+        self.assertNotEqual(duplicate.id, source_id)
+        self.assertEqual(duplicate.profile, profile)
+        self.assertEqual(duplicate.portrait, portrait)
+        self.assertEqual(self.library.get(source_id).display_name, "Mara (Courier)")
+
+        dialog._reload(source_id)
+        dialog.duplicate_button.click()
+        self.assertEqual(dialog._current().display_name, "Mara (Courier) Copy 2")
+        self.assertEqual(len(self.library.list()), 3)
+
+    def test_saved_characters_follow_saves_and_import_old_profiles_once(self):
+        paths = AppPaths(self.root, self.root / "game-saves", self.root / "logs", self.root / "log.txt")
+        self.assertEqual(paths.saved_characters_dir, paths.saves_dir / "saved_characters")
+        old_library = SavedCharacterLibrary(paths.legacy_saved_character_dirs[0])
+        character_id = old_library.save(self.profile, library_name="My Investigator")
+        library = SavedCharacterLibrary(paths.saved_characters_dir, include_bundled=True)
+        library.migrate_from(*paths.legacy_saved_character_dirs)
+        self.assertEqual(library.get(character_id).profile, self.profile)
+        library.delete(character_id)
+        library.migrate_from(*paths.legacy_saved_character_dirs)
+        self.assertIsNone(library.get(character_id))
+        self.assertIsNotNone(old_library.get(character_id))
+
+    def test_bundled_templates_resolve_names_and_preserve_identity_in_the_wizard(self):
+        library = SavedCharacterLibrary(self.root / "saves" / "saved_characters", include_bundled=True)
+        path = self.root / "templates.json"
+        templates = load_new_game_templates(path, include_bundled=True)
+        self.assertEqual(len(templates), 4)
+        self.assertEqual(len(library.bundled()), 4)
+        for template in templates:
+            with self.subTest(template=template.name):
+                self.assertTrue(template.bundled)
+                self.assertNotIn("character", template.setup)
+                entry = resolve_template_character(template.setup, library, bundled_only=True)
+                setup = setup_with_template_character(template.setup, entry)
+                wizard = NewGameWizard(template_setup=setup, saved_character_library=library, tts_enabled=False)
+                try:
+                    character = wizard.build_template_setup()["character"]
+                    for field in ("name", "pronouns", "species", "age"):
+                        self.assertEqual(character[field], entry.profile[field])
+                finally:
+                    wizard.close()
+        self.assertFalse(path.exists())
+        self.assertFalse(library.directory.exists())
+
+    def test_template_manager_links_selected_character_and_can_return_to_manual(self):
+        measurements = {"height_cm": 168, "height_unit": "cm", "weight_lb": 130, "weight_unit": "lb"}
+        entry_id = self.library.save({**self.profile, "species": "Human", "age": 27, **measurements}, library_name="My Courier")
+        path = self.root / "templates.json"
+        dialog = NewGameTemplateManagerDialog(template_path=path, saved_character_library=self.library, tts_enabled=False)
+        self.addCleanup(dialog.close)
+        dialog.character_capacity_input.setValue(75)
+        QTimer.singleShot(0, lambda: self.app.activeModalWidget().use_button.click())
+        dialog.load_saved_character_button.click()
+        self.assertTrue(dialog.character_name_input.isReadOnly())
+        self.assertEqual(dialog.character_name_input.text(), self.profile["name"])
+        self.assertEqual(dialog.character_measurements.profile(), measurements)
+        self.assertFalse(dialog.character_measurements.height.isEnabled())
+        self.assertEqual(dialog.character_capacity_input.value(), 75)
+        dialog._save_template()
+
+        [template] = load_new_game_templates(path)
+        self.assertEqual(template.setup["saved_character"], "My Courier")
+        self.assertEqual(template.setup["saved_character_id"], entry_id)
+        self.assertNotIn("name", template.setup["character"])
+        self.assertNotIn("height_cm", template.setup["character"])
+        self.library.save({**self.profile, **measurements, "name": "Mara Ash"}, character_id=entry_id, library_name="Renamed Courier")
+        entry = resolve_template_character(template.setup, self.library)
+        self.assertEqual(entry.profile["name"], "Mara Ash")
+        self.assertEqual(setup_with_template_character(template.setup, entry)["character"]["carrying_capacity_lb"], 75)
+
+        dialog._load_selected_template(0)
+        dialog.unlink_saved_character_button.click()
+        self.assertFalse(dialog.character_name_input.isReadOnly())
+        self.assertTrue(dialog.character_measurements.height.isEnabled())
+        dialog.character_measurements.height.amount.setValue(172)
+        dialog._save_template()
+        [template] = load_new_game_templates(path, normalize_setups=False)
+        self.assertNotIn("saved_character", template.setup)
+        self.assertEqual(template.setup["character"]["name"], "Mara Ash")
+        self.assertEqual(template.setup["character"]["height_cm"], 172)
+        self.assertEqual(template.setup["character"]["weight_lb"], 130)
 
     def test_manager_creates_custom_pronouns_and_edits_them_to_a_preset(self):
         dialog = SavedCharactersDialog(self.library)

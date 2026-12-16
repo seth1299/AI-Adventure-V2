@@ -2,22 +2,28 @@
 
 import json
 import logging
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
-from ai_adventure.character_identity import normalize_character_age
+from ai_adventure.character_identity import (
+    CHARACTER_MEASUREMENT_FIELDS, normalize_character_age, normalize_character_measurements,
+)
 from ai_adventure.template_images import template_image_bytes
 
 
 CHARACTER_PROFILE_FIELDS = ("name", "name_pronunciation", "pronouns", "appearance", "backstory", "notes")
+CHARACTER_IDENTITY_FIELDS = (*CHARACTER_PROFILE_FIELDS, "species", "age", *CHARACTER_MEASUREMENT_FIELDS)
 _FORMAT = "ai_adventure_character"
 _VERSION = 1
 _MAX_FILE_BYTES = 16 * 1024 * 1024
+_BUNDLED_CHARACTERS = Path(__file__).with_name("data") / "characters" / "default_characters.json"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -31,6 +37,14 @@ def _profile_fields(character: Any) -> dict[str, Any]:
         profile["species"] = species.strip()
     if (age := normalize_character_age(character.get("age"))) is not None:
         profile["age"] = age
+    measurements = normalize_character_measurements(character)
+    for value_key, unit_key, default_unit in (
+        ("height_cm", "height_unit", "ft/in"), ("weight_lb", "weight_unit", "lb"),
+    ):
+        if measurements[value_key] is not None:
+            profile[value_key] = measurements[value_key]
+        if measurements[value_key] is not None or measurements[unit_key] != default_unit:
+            profile[unit_key] = measurements[unit_key]
     return profile
 
 
@@ -97,19 +111,76 @@ class SavedCharacter:
     id: str
     profile: dict[str, Any]
     portrait: dict[str, str] | None
-    modified_at: datetime
+    modified_at: datetime | None
     library_name: str = ""
+
+    @property
+    def bundled(self) -> bool:
+        return self.modified_at is None
 
     @property
     def display_name(self) -> str:
         return self.library_name or self.profile["name"]
 
 
+@cache
+def _bundled_characters() -> tuple[SavedCharacter, ...]:
+    try:
+        content = json.loads(_BUNDLED_CHARACTERS.read_text(encoding="utf-8"))
+        entries = content["characters"]
+        if not isinstance(entries, list):
+            raise ValueError("Expected a list of characters.")
+    except (OSError, ValueError, TypeError, KeyError):
+        LOGGER.exception("Could not read the bundled characters.")
+        return ()
+
+    characters = {}
+    for entry in entries:
+        try:
+            profile = _profile_fields(entry["character"])
+            name = entry.get("library_name", profile["name"]).strip()
+            if not name or not profile["name"].strip():
+                raise ValueError("Missing character name.")
+            character_id = uuid5(NAMESPACE_URL, f"ai-adventure:bundled-character:{name.casefold()}").hex
+            portrait = _portrait_record(profile["name"], entry["portrait_png"]) if "portrait_png" in entry else None
+            characters.setdefault(character_id, SavedCharacter(character_id, profile, portrait, None, name))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            LOGGER.warning("Skipped an invalid bundled character.")
+    return tuple(characters.values())
+
+
 class SavedCharacterLibrary:
     """Discover and store profiles in the application's character directory."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, include_bundled: bool = False) -> None:
         self.directory = directory
+        self._bundled = {entry.id: entry for entry in _bundled_characters()} if include_bundled else {}
+
+    def migrate_from(self, *directories: Path) -> None:
+        """Copy old profiles once per source while retaining their original IDs."""
+        for directory in directories:
+            try:
+                source = directory.resolve()
+                if source == self.directory.resolve() or not source.is_dir():
+                    continue
+                source_id = uuid5(NAMESPACE_URL, f"ai-adventure:character-migration:{source}").hex
+                marker = self.directory / f".imported-{source_id}"
+                if marker.exists():
+                    continue
+                previous = SavedCharacterLibrary(source)
+                for path in source.glob("*.character.json"):
+                    character_id = path.name.removesuffix(".character.json")
+                    try:
+                        entry = previous.get(character_id)
+                    except ValueError:
+                        LOGGER.warning("Skipped an invalid old saved character %s.", path.name)
+                        continue
+                    if entry is not None and character_id not in self._bundled and not self._path(character_id).exists():
+                        self.save(entry.profile, entry.portrait, character_id=character_id, library_name=entry.library_name)
+                self.directory.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+            except (OSError, ValueError, RuntimeError):
+                LOGGER.exception("Could not import saved characters from %s.", directory)
 
     @staticmethod
     def id_for_player(player_id: str) -> str:
@@ -124,17 +195,27 @@ class SavedCharacterLibrary:
         return path
 
     def list(self) -> list[SavedCharacter]:
-        entries = []
+        entries = list(self.bundled())
         for path in self.directory.glob("*.character.json"):
             character_id = path.name.removesuffix(".character.json")
+            if character_id in self._bundled:
+                continue
             try:
                 if entry := self.get(character_id):
                     entries.append(entry)
             except (OSError, ValueError):
                 LOGGER.warning("Could not read saved character %s.", path.name)
-        return sorted(entries, key=lambda entry: (entry.display_name.casefold(), -entry.modified_at.timestamp(), entry.id))
+        return sorted(entries, key=lambda entry: (
+            entry.bundled, entry.display_name.casefold(),
+            -entry.modified_at.timestamp() if entry.modified_at else 0, entry.id,
+        ))
+
+    def bundled(self) -> tuple[SavedCharacter, ...]:
+        return deepcopy(tuple(self._bundled.values()))
 
     def get(self, character_id: str) -> SavedCharacter | None:
+        if entry := self._bundled.get(character_id):
+            return deepcopy(entry)
         path = self._path(character_id)
         try:
             profile, portrait, library_name = load_saved_character(path)
@@ -148,9 +229,31 @@ class SavedCharacterLibrary:
         if not _profile_fields(profile)["name"].strip():
             raise ValueError("Enter a character name before saving.")
         character_id = character_id or uuid4().hex
+        if character_id in self._bundled:
+            raise ValueError("Duplicate the bundled character before editing it.")
         self.directory.mkdir(parents=True, exist_ok=True)
         save_character(self._path(character_id), profile, portrait, library_name=library_name)
         return character_id
 
     def delete(self, character_id: str) -> None:
+        if character_id in self._bundled:
+            raise ValueError("Bundled characters cannot be deleted.")
         self._path(character_id).unlink()
+
+    def resolve(self, name: str, *, character_id: str = "", bundled_only: bool = False) -> SavedCharacter:
+        """Resolve an ID or an unambiguous case-insensitive character name."""
+        if character_id:
+            entry = self.get(character_id)
+            if entry is not None and (entry.bundled or not bundled_only):
+                return entry
+        else:
+            key = name.strip().casefold()
+            candidates = self.bundled() if bundled_only else self.list()
+            matches = [entry for entry in candidates if entry.display_name.casefold() == key]
+            if not matches:
+                matches = [entry for entry in candidates if entry.profile["name"].strip().casefold() == key]
+            if len(matches) == 1:
+                return matches[0]
+            if matches:
+                raise ValueError(f'More than one saved character matches "{name}". Choose one from Saved Characters.')
+        raise ValueError(f'Saved character "{name}" could not be found.')

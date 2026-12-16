@@ -2,17 +2,22 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QScrollArea, QPushButton, QTextEdit
 
 from tests.qt_test_case import QtTestCase
 from ai_adventure.persistence.save_repository import SaveRepository
 from ai_adventure.calendar_system import build_calendar_snapshot, format_time_of_day
 from ai_adventure.ui.crafting_details import CraftingDetailsDialog
 from ai_adventure.ui.screens.alchemy import AlchemyNotebookScreen
+from ai_adventure.ui.screens.story import StoryScreen
 from ai_adventure.visual_assets import build_visual_asset_requests
 from ai_adventure.ui.workers.visual_assets import _VisualAssetCoordinator
 from ai_adventure.application.asset_generation_service import AssetGenerationService
 from PIL import Image
+
+
+def _queue_checkbox(screen, row):
+    return screen.recipe_table.cellWidget(row, 0).findChild(QCheckBox)
 
 
 class CraftingDetailsTests(QtTestCase):
@@ -110,12 +115,13 @@ class CraftingDetailsTests(QtTestCase):
                 )
             screen = AlchemyNotebookScreen()
             screen.set_repository(repository)
-            screen.recipe_table.cellWidget(0, 0).setChecked(True)
-            screen.recipe_table.cellWidget(1, 0).setChecked(True)
+            _queue_checkbox(screen, 0).setChecked(True)
+            _queue_checkbox(screen, 1).setChecked(True)
+            self.assertIn("Missing Flax", screen.recipe_queue_list.item(1).text())
             queued = list(screen._crafting_queue)
             screen._sort_recipes_by_column(2)
             self.assertEqual(screen._crafting_queue, queued)
-            self.assertTrue(screen.recipe_table.cellWidget(0, 0).isChecked())
+            self.assertTrue(_queue_checkbox(screen, 0).isChecked())
             self.assertEqual(screen._recipe_rows[0]["name"], "Yarn Z")
             with patch.object(CraftingDetailsDialog, "exec", lambda dialog: self.assertEqual(dialog.windowTitle(), "Yarn Z")):
                 screen.recipe_table.cellWidget(0, 1).click()
@@ -126,7 +132,7 @@ class CraftingDetailsTests(QtTestCase):
             self.assertIn("Yarn Z:", screen.recipe_craftability_label.text())
             screen.set_repository(repository)
             self.assertEqual(screen._crafting_queue, [queued[1]])
-            screen.recipe_table.cellWidget(0, 0).setChecked(False)
+            _queue_checkbox(screen, 0).setChecked(False)
             self.assertFalse(screen.recipe_craft_button.isEnabled())
 
     def test_queue_advances_multiple_processes_without_consuming_twice(self):
@@ -141,7 +147,7 @@ class CraftingDetailsTests(QtTestCase):
             screen = AlchemyNotebookScreen()
             screen.set_repository(repository)
             for row in range(2):
-                screen.recipe_table.cellWidget(row, 0).setChecked(True)
+                _queue_checkbox(screen, row).setChecked(True)
             screen.recipe_craft_button.click()
             self.assertEqual(len(repository.get_setting("crafting.processes", [])), 2)
             self.assertEqual(len(screen._crafting_queue), 2)
@@ -153,18 +159,67 @@ class CraftingDetailsTests(QtTestCase):
             self.assertTrue({"Yarn A", "Yarn B"}.issubset(names))
             self.assertNotIn("Flax", names)
 
+    def test_queue_previews_recipe_outputs_and_checks_real_stock_before_starting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repository = SaveRepository.create_new_save(Path(directory), "Recipe chain")
+            repository.add_inventory_item("Flax", "Material", 1, "Fiber")
+            repository.add_crafting_recipe(
+                name="Knit Sweater", ingredients=[{"reagent_name": "Linen Yarn"}], result="Sweater",
+                stages=[{"kind": "active", "work_amount": 1}],
+            )
+            repository.add_crafting_recipe(
+                name="Spin Linen Yarn", ingredients=[{"reagent_name": "Flax"}], result="Linen Yarn",
+                stages=[{"kind": "active", "work_amount": 2}],
+            )
+            screen = AlchemyNotebookScreen()
+            screen.set_repository(repository)
+            screen.tabs.setCurrentIndex(1)
+            screen.resize(900, 700)
+            screen.show()
+            QApplication.processEvents()
+            rows = {recipe["name"]: row for row, recipe in enumerate(screen._recipe_rows)}
+            spinner = _queue_checkbox(screen, rows["Spin Linen Yarn"])
+            self.assertLessEqual(abs(spinner.geometry().center().x() - spinner.parentWidget().rect().center().x()), 1)
+            spinner.setChecked(True)
+            _queue_checkbox(screen, rows["Knit Sweater"]).setChecked(True)
+
+            self.assertIn("1. Spin Linen Yarn", screen.recipe_queue_list.item(0).text())
+            self.assertIn("2. Knit Sweater — After earlier queued work", screen.recipe_queue_list.item(1).text())
+            self.assertFalse(repository.get_setting("crafting.processes", []))
+
+            repository.remove_inventory_item("Flax", 1)
+            screen.recipe_craft_button.click()
+            self.assertFalse(repository.get_setting("crafting.processes", []))
+            self.assertIn("Missing Linen Yarn", screen.recipe_queue_list.item(1).text())
+
+            repository.add_inventory_item("Flax", "Material", 1, "Fiber")
+            screen.recipe_craft_button.click()
+            processes = repository.get_setting("crafting.processes", [])
+            self.assertEqual(len(processes), 1)
+            self.assertIn("After earlier queued work", screen.recipe_queue_list.item(1).text())
+            screen.recipe_craft_button.click()
+            names = {item["name"] for item in repository.list_inventory_items()}
+            self.assertIn("Sweater", names)
+            self.assertNotIn("Linen Yarn", names)
+            self.assertEqual(screen.recipe_queue_list.count(), 0)
+
     def test_continuation_status_and_feedback_show_saved_progress(self):
         with tempfile.TemporaryDirectory() as directory:
             repository = SaveRepository.create_new_save(Path(directory), "Visible progress")
             repository.add_inventory_item("Flax", "Material", 1, "Fiber")
             repository.add_crafting_recipe(
                 name="Yarn", ingredients=[{"reagent_name": "Flax"}], result="Yarn",
+                notes="Spin slowly for 20 minutes.",
+                result_item_description="Pale linen fibers spun into a sturdy thread.",
                 stages=[{"kind": "active", "work_amount": 4, "estimated_minutes": 20}],
             )
             screen = AlchemyNotebookScreen()
             screen.set_repository(repository)
+            story = StoryScreen()
+            story.set_repository(repository)
+            screen.on_repository_changed = lambda _source: story.refresh()
             self.assertEqual(screen.recipe_table.item(0, 7).text(), "Start new")
-            screen.recipe_table.cellWidget(0, 0).setChecked(True)
+            _queue_checkbox(screen, 0).setChecked(True)
             self.assertIn("Start Queue", screen.recipe_craft_button.text())
             screen.recipe_craft_button.click()
             self.assertIn("Continue", screen.recipe_craft_button.text())
@@ -189,3 +244,15 @@ class CraftingDetailsTests(QtTestCase):
             self.assertIn("Elapsed: 10 min", screen.recipe_craftability_label.text())
             self.assertIn("Crafted", screen.recipe_craftability_label.text())
             self.assertFalse(screen.recipe_finish_button.isEnabled())
+            rows = [row for _, row in story._conversation_rows.values()]
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(all(any(label.text().startswith("Crafting  |")
+                                    for label in row.findChildren(QLabel)) for row in rows))
+            messages = [row.findChild(QTextEdit).toPlainText() for row in rows]
+            self.assertIn("25% complete", messages[0])
+            self.assertIn("50% complete", messages[1])
+            self.assertIn("Crafted", messages[2])
+            self.assertIn("Yarn", messages[2])
+            yarn = next(item for item in repository.list_inventory_items() if item["name"] == "Yarn")
+            self.assertEqual(yarn["description"], "Pale linen fibers spun into a sturdy thread.")
+            self.assertEqual(repository.list_crafting_recipes()[0]["notes"], "Spin slowly for 20 minutes.")

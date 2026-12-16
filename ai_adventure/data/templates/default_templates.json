@@ -1,0 +1,67 @@
+{
+  "schema_version": 4,
+  "templates": [
+    {
+      "name": "The Missing Dispatch",
+      "setup": {
+        "rules_version": "stats-v1",
+        "title": "The Missing Dispatch",
+        "specified_genre": "Detective mystery",
+        "saved_character": "Mara Vale (Investigator)",
+        "world_context": "An industrial river city where rival newspapers, freight unions, and ward officials all depend on the night ferry.",
+        "game_style": "Interviews, paper trails, and clues the player can corroborate.",
+        "start_location": "Night Ferry Ticket Office",
+        "start_location_mode": "exact",
+        "starting_locations": [{"name": "Night Ferry Ticket Office", "description": "A narrow brick office beside the dock with a locked dispatch cubby.", "location_scope": "specific"}],
+        "opening_scene_request": "The last ferry arrives with its crew and cargo accounted for, but a sealed dispatch pouch is missing. Two signed receipts give different accounts of who took it."
+      }
+    },
+    {
+      "name": "The Road Under the Mountain",
+      "setup": {
+        "rules_version": "stats-v1",
+        "title": "The Road Under the Mountain",
+        "specified_genre": "High fantasy",
+        "saved_character": "Oren Flint (Surveyor)",
+        "world_species": [{"name": "Dwarf", "description": "Mountain communities maintain extensive roads, tunnels, and waterworks."}, {"name": "Human"}],
+        "world_context": "Three mountain villages rely on a shared pass, and the old public maps disagree about what lies below it.",
+        "game_style": "Exploration, practical problem-solving, and negotiations between neighbors.",
+        "start_location": "North Pass Survey Hut",
+        "start_location_mode": "exact",
+        "starting_locations": [{"name": "North Pass Survey Hut", "description": "A stone hut with a survey bench and old road records.", "location_scope": "specific"}],
+        "opening_scene_request": "A flood exposes a dry, paved road below the pass. An apprentice brings a survey showing that the road climbs in both directions."
+      }
+    },
+    {
+      "name": "The Quiet Relay",
+      "setup": {
+        "rules_version": "stats-v1",
+        "title": "The Quiet Relay",
+        "specified_genre": "Sci-Fi",
+        "saved_character": "Ren Ibarra (Salvage Pilot)",
+        "world_context": "Small stations along the outer shipping route trade maintenance parts and depend on one distant relay for navigation.",
+        "game_style": "Grounded space exploration, technical mysteries, and hard choices about whom to trust.",
+        "start_location": "Kestrel Salvage Bay",
+        "start_location_mode": "exact",
+        "starting_locations": [{"name": "Kestrel Salvage Bay", "description": "A leased service bay with a pressure hatch, docking console, and battered workbench.", "location_scope": "specific"}],
+        "opening_scene_request": "A silent service craft docks without permission. Its recovered log contains Ren's voice, but Ren has never been aboard."
+      }
+    },
+    {
+      "name": "The Saltberry Fair",
+      "setup": {
+        "rules_version": "stats-v1",
+        "title": "The Saltberry Fair",
+        "specified_genre": "Cozy fantasy",
+        "saved_character": "Tessa Bramble (Cook)",
+        "world_species": [{"name": "Halfling", "description": "Many families live in small riverside towns and share the work of seasonal fairs."}, {"name": "Human"}],
+        "world_context": "Market towns along the river take turns hosting the annual Saltberry Fair. The host is expected to feed everyone at one long table.",
+        "game_style": "Community stories, gentle mysteries, and favors that build relationships.",
+        "start_location": "Saltberry Market Kitchen",
+        "start_location_mode": "exact",
+        "starting_locations": [{"name": "Saltberry Market Kitchen", "description": "A shared kitchen with a wood stove and a door onto the market square.", "location_scope": "specific"}],
+        "opening_scene_request": "On the eve of the fair, one basket of the berries needed for the feast has arrived. Each grower has a different explanation for why the others stayed home."
+      }
+    }
+  ]
+}

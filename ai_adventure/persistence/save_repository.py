@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from ai_adventure.skills.attributes import skill_attribute
-from ai_adventure.bundled_images import adventure_image_genre, matching_bundled_image, valid_default_image
+from ai_adventure.bundled_images import (
+    adventure_genre_label, adventure_image_genre, matching_bundled_image, valid_default_image,
+)
 from ai_adventure.audio.tts_settings import DEFAULT_TTS_VOLUME_PERCENT
 
 import json
@@ -26,7 +28,7 @@ from ai_adventure.alchemy.ingredients import (
 from ai_adventure.crafting import (
     DEFAULT_CRAFTING_SKILL,
     active_stage_timing,
-    crafting_units_match,
+    allocate_recipe_ingredients,
     crafting_progress_summary,
     evaluate_recipe_craftability,
     normalize_recipe_plan,
@@ -52,13 +54,15 @@ from ai_adventure.calendar_system import (
 )
 from ai_adventure.audio.tts_settings import normalize_tts_audio_fields
 from ai_adventure.audio.voices import DEFAULT_NARRATOR_VOICE
+from ai_adventure.character_identity import normalize_character_measurements
 from ai_adventure.items import normalize_equipment, normalize_item_metadata
 from ai_adventure.currency import (
     DEFAULT_CURRENCY_DENOMINATIONS,
     normalize_currency_denominations,
 )
 from ai_adventure.item_categories import normalize_inventory_category
-from ai_adventure.inventory_storage import inventory_access, move_destinations, move_error, inventory_load, capacity_error, pounds, batch_move_destinations, plan_batch_move, move_quantity_options
+from ai_adventure.inventory_storage import CARRIED_LOCATIONS, is_directly_carried, inventory_access, move_destinations, move_error, inventory_load, capacity_error, pounds, batch_move_destinations, plan_batch_move, move_quantity_options
+from ai_adventure.inventory_storage import SPLIT_STACK_SUFFIX, inventory_item_base_name
 from ai_adventure.persistence.inventory_containers import synchronize_container_records
 from ai_adventure.new_game_setup import normalize_new_game_setup
 from ai_adventure.survival import CRAFTING_WAIT_NEEDS_PER_HOUR, CRAFTING_WORK_NEEDS_PER_HOUR, SURVIVAL_METERS
@@ -160,7 +164,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize_schema()
         self.set_meta("rules_version", RULES_VERSION)
-        self.set_player_equipment(self.get_setting("player.equipment", {}))
+        with self.transaction():
+            self._sync_player_equipment()
 
     @classmethod
     def create_new_save(
@@ -325,6 +330,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         self.set_setting("player.pronouns", character["pronouns"])
         self.set_setting("player.species", character["species"])
         self.set_setting("player.age", character["age"])
+        self.set_player_measurements(character)
         self.initialize_player_stats(character["attributes"], clean_setup["starting_player_level"])
         self.set_setting("player.appearance", character["appearance"])
         self.set_setting("player.backstory", character["backstory"])
@@ -767,7 +773,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
             known = catalog_connection.execute("SELECT metadata_json FROM item_catalog WHERE name = ? COLLATE NOCASE LIMIT 1", (clean_name,)).fetchone()
         if known is not None:
             catalog_metadata = _decode_json_dict(known["metadata_json"], "item catalog metadata")
-            for field in ("weight_lb", "carrying_capacity_lb"):
+            for field in ("weight_lb", "carrying_capacity_lb", "equipment_slot"):
                 if field not in raw_metadata and field in catalog_metadata:
                     raw_metadata[field] = catalog_metadata[field]
         clean_metadata = normalize_item_metadata(
@@ -811,7 +817,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 if str(primary_row["storage_location"]).casefold() != _inventory_storage_location(clean_metadata).casefold():
                     raise ValueError("This item stack is stored elsewhere; move it first or use a distinct item name.")
                 existing_metadata = _decode_json_dict(primary_row["metadata_json"], "inventory item metadata")
-                for field in ("moveable", "storable", "container", "container_id", "weight_lb", "carrying_capacity_lb"):
+                for field in ("moveable", "storable", "container", "container_id", "weight_lb", "carrying_capacity_lb", "equipment_slot"):
                     if field not in raw_metadata and field in existing_metadata:
                         clean_metadata[field] = existing_metadata[field]
                 metadata_json = _encode_json_dict(clean_metadata)
@@ -889,6 +895,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 (catalog_id, clean_name, catalog_id),
             )
             synchronize_container_records(connection, _upsert_item_catalog_entry)
+            if any(item["equipped"] for item in before_capacity):
+                self._sync_player_equipment()
             self._check_inventory_capacity(before_capacity)
 
         self.append_history("inventory", f"Added {quantity} x {clean_name}.")
@@ -959,6 +967,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
             error = move_error(item_id, destination, items, self.get_state_value("location", ""), self.player_carrying_capacity_lb(), self.get_travel_locations(), quantity=quantity)
             if error:
                 raise ValueError(error)
+            if destination.casefold() in CARRIED_LOCATIONS and is_directly_carried(by_id[item_id]):
+                return
             self._relocate_inventory_item(item_id, destination, quantity=quantity)
 
     def inventory_batch_move_destinations(self, item_ids: list[str]) -> list[tuple[str, str]]:
@@ -1002,18 +1012,17 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
             else:
                 connection.execute("UPDATE inventory_items SET storage_location = ?, equipped = 0, metadata_json = ? WHERE id = ?", (storage, _encode_json_dict(item_metadata), item_id))
             synchronize_container_records(connection, _upsert_item_catalog_entry)
-            if not partial:
-                equipment = self.get_setting("player.equipment", {})
-                self.set_player_equipment({slot: name for slot, name in equipment.items() if str(name).casefold() != item["name"].casefold()})
-            self.append_history("inventory", f"Moved {quantity} x {item['name']} to {storage}.")
+            if item["equipped"]:
+                self._sync_player_equipment()
+            self.append_history("inventory", f"Moved {quantity} x {inventory_item_base_name(item)} to {storage}.")
 
     def _insert_inventory_split(self, connection: sqlite3.Connection, item: dict[str, Any],
                                 quantity: int, storage: str, item_metadata: dict[str, Any]) -> None:
         """Give a separately stored stack its own catalog-backed inventory ID."""
-        original_name = item_metadata.get("manifest_name") or item["name"]
-        base_name = f"{original_name} (split stack)"
+        original_name = inventory_item_base_name(item)
+        base_name = f"{original_name}{SPLIT_STACK_SUFFIX}"
         name, suffix = base_name, 2
-        while connection.execute("SELECT 1 FROM item_catalog WHERE name = ?", (name,)).fetchone():
+        while connection.execute("SELECT 1 FROM item_catalog WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
             name = f"{base_name} {suffix}"
             suffix += 1
         item_metadata.update(item_uuid=str(uuid.uuid4()), manifest_name=original_name)
@@ -1159,9 +1168,9 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 ],
             )
             synchronize_container_records(connection, _upsert_item_catalog_entry)
+            self._sync_player_equipment()
             if check_capacity:
                 self._check_inventory_capacity(before_capacity)
-        self.set_player_equipment(self.get_setting("player.equipment", {}))
         self.append_history("inventory", "Starting inventory finalized.")
 
     def upsert_item_catalog_entry(
@@ -1215,13 +1224,14 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
 
         return [_item_catalog_row_to_dict(row) for row in rows]
 
-    def remove_inventory_item(self, name: str, quantity: int) -> None:
+    def remove_inventory_item(self, name: str, quantity: int, *, item_id: str | None = None) -> None:
         """
         Removes or decreases inventory items by name.
 
         Args:
             name: Item name.
             quantity: Quantity to remove.
+            item_id: Exact inventory stack when the caller already selected one.
         """
 
         clean_name = name.strip()
@@ -1240,11 +1250,11 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 """
                 SELECT id, quantity
                 FROM inventory_items
-                WHERE name = ?
+                WHERE name = ? AND (? IS NULL OR id = ?)
                 ORDER BY id ASC
                 LIMIT 1
                 """,
-                (clean_name,),
+                (clean_name, item_id, item_id),
             ).fetchone()
 
             if row is None:
@@ -1278,9 +1288,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     (row["id"],),
                 )
             synchronize_container_records(connection, _upsert_item_catalog_entry)
+            self._sync_player_equipment()
             self._check_inventory_capacity(before_capacity)
-
-        self.set_player_equipment(self.get_setting("player.equipment", {}))
         self.append_history("inventory", f"Removed {quantity} x {clean_name}.")
 
     def modify_inventory_item(
@@ -1417,9 +1426,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 metadata=updated_metadata,
             )
             synchronize_container_records(connection, _upsert_item_catalog_entry)
+            self._sync_player_equipment(renamed=(str(row["name"]), updated_name))
             self._check_inventory_capacity(before_capacity)
-
-        self.set_player_equipment(self.get_setting("player.equipment", {}))
         self.append_history("inventory", f"Modified inventory item: {clean_target}.")
 
     def add_crafting_item(
@@ -1584,6 +1592,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         value_base_units: int = 0,
         result_item_uuid: str = "",
         result_item_name: str = "",
+        result_item_description: str = "",
         result_weight_lb: float | None = None,
         skill_name: str = DEFAULT_CRAFTING_SKILL,
         stages: list[dict[str, Any]] | None = None,
@@ -1656,6 +1665,10 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     clean_tool_ids.append(tool_uuid)
 
             clean_result_name = result_item_name.strip() or result.strip()
+            clean_result_description = str(result_item_description or "").strip()
+            if clean_result_description == notes.strip():
+                clean_result_description = ""
+            catalog_description = clean_result_description or f"Crafted {clean_result_name}."
             result_metadata = {"weight_lb": pounds(result_weight_lb)} if result_weight_lb is not None else {}
             clean_result_uuid = result_item_uuid.strip()
             if not clean_result_uuid and clean_result_name:
@@ -1665,7 +1678,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     connection,
                     name=clean_result_name,
                     category="Consumable",
-                    description=notes.strip() or f"Made by crafting {clean_name}.",
+                    description=catalog_description,
                     value_base_units=clean_value,
                     metadata=result_metadata,
                 )
@@ -1686,7 +1699,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     connection,
                     name=clean_result_name,
                     category="Consumable",
-                    description=notes.strip() or f"Made by crafting {clean_name}.",
+                    description=catalog_description,
                     value_base_units=clean_value,
                     metadata={**result_metadata, "item_uuid": clean_result_uuid},
                 )
@@ -1705,6 +1718,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     "required_tool_item_names": clean_tool_names,
                     "result_item_uuid": clean_result_uuid,
                     "result_item_name": clean_result_name,
+                    "result_item_description": clean_result_description,
                 }
             )
             all_tool_names = clean_tool_names + [
@@ -1830,18 +1844,28 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 }
             )
 
+        unbound = [ingredient for recipe in recipes for ingredient in recipe["ingredients"]
+                   if not ingredient.get("item_uuid")]
+        if unbound:
+            catalog_ids = {item["name"].casefold(): item["metadata"].get("item_uuid")
+                           for item in self.list_item_catalog()}
+            for ingredient in unbound:
+                identity = catalog_ids.get(ingredient["reagent_name"].casefold())
+                if identity:
+                    ingredient["item_uuid"] = identity
         return recipes
 
     def craft_recipe(self, recipe_id: str, *, quantity: int = 1, until_done: bool = False) -> dict[str, Any]:
         """Apply work, elapsed time, needs, and output in one transaction."""
         try:
-            with self.transaction():
+            with self.transaction() as connection:
                 needs_before = self.survival_status()
                 if needs_before["fate"] != "alive":
                     return {"status": "blocked", "message": "Crafting is paused because the adventure is not active."}
                 start_minute = self.get_current_calendar_minute()
                 before = self.crafting_progress(recipe_id)
                 result = self._craft_recipe(recipe_id, quantity=quantity, until_done=until_done)
+                action_message = result["message"]
                 progress = self.crafting_progress(recipe_id)
                 if progress is not None and result.get("status") == "completed":
                     progress.update(
@@ -1870,6 +1894,21 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                                    for meter, delta in result["survival_changes"].items() if delta]
                         if changes:
                             result["message"] += " " + ", ".join(changes) + "."
+                status = result.get("status")
+                if progress is not None and status != "rejected" and (
+                    status == "completed" or progress != before or end_minute > start_minute
+                ):
+                    summary = action_message
+                    if status == "active":
+                        summary = f"Worked on {progress['recipe_name']}."
+                    elif status != "completed":
+                        summary = f"{progress['recipe_name']} - {action_message}"
+                    if status != "completed":
+                        summary += f" {progress['percentage']:g}% complete."
+                    self.append_history("crafting_update", summary, turn_id=self._active_message_id or "")
+                    if self._active_message_id is None:
+                        # A pre-crafting snapshot would undo this separate player action.
+                        connection.execute("DELETE FROM message_snapshots")
                 return result
         except ValueError as error:
             if "capacity exceeded" not in str(error):
@@ -1903,9 +1942,10 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
              and str(item.get("recipe_id", "")) == str(recipe_id)),
             None,
         ) if isinstance(processes, list) else None
-        return recipe_progress(
+        progress = recipe_progress(
             recipe, process, self.list_skills(), current_minute=self.get_current_calendar_minute()
         )
+        return {**progress, "recipe_name": recipe["name"]}
 
     def _craft_recipe(self, recipe_id: str, *, quantity: int, until_done: bool) -> dict[str, Any]:
         """Advances one deterministic crafting interaction for a recipe."""
@@ -2014,7 +2054,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     self.set_setting("crafting.processes", processes)
                     return {
                         "status": "passive",
-                        "message": f"Passive stage {'started' if started else 'still underway'}; {remaining} min left.",
+                        "message": f"Passive stage {'started' if started else 'still underway'}. {remaining} min left.",
                         "recipe_id": clean_recipe_id,
                     }
                 if until_done:
@@ -2033,11 +2073,11 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                         process["passive_due_minute"] = (
                             self.get_current_calendar_minute() + int(next_stage["duration_minutes"])
                         )
-                        status, message = "passive", "Active work finished; the passive stage has begun."
+                        status, message = "passive", "Active work finished. The passive stage has begun."
                     else:
                         status, message = "blocked", "The next passive stage requires a tool that is not available."
                 else:
-                    status, message = "ready", "Stage finished; the next stage is ready to continue."
+                    status, message = "ready", "Stage finished. The next stage is ready to continue."
                 self.set_setting("crafting.processes", processes)
                 return {"status": status, "message": message, "recipe_id": clean_recipe_id}
         else:
@@ -2057,48 +2097,14 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
     ) -> bool:
         """Atomically consumes recipe ingredients by stable item UUID and unit."""
 
-        requirements: list[tuple[str, int, str]] = []
-        for ingredient in normalize_recipe_ingredients(recipe.get("ingredients", [])):
-            identity = str(ingredient.get("item_uuid", "")).strip()
-            if not identity:
-                return False
-            amount = max(1, int(ingredient.get("quantity", 1))) * max(
-                1, int(ingredient.get("measure_amount", 1))
-            ) * quantity
-            requirements.append(
-                (identity, amount, str(ingredient.get("measure_unit", "each")))
-            )
-
         with self.transaction():
             rows = self.list_accessible_inventory_items()
-            for identity, amount, unit in requirements:
-                matching = []
-                for row in rows:
-                    metadata = row["metadata"]
-                    if str(metadata.get("item_uuid", "")).strip() != identity:
-                        continue
-                    if not crafting_units_match(str(metadata.get("quantity_unit", "each")), unit):
-                        return False
-                    contents = metadata.get("container", {}).get("contents", {})
-                    if contents.get("items") or contents.get("currency_base_units"):
-                        return False
-                    matching.append(row)
-                if sum(int(row["quantity"]) for row in matching) < amount:
-                    return False
-
-            for identity, amount, _unit in requirements:
-                remaining = amount
-                for row in rows:
-                    if remaining <= 0:
-                        break
-                    metadata = row["metadata"]
-                    if str(metadata.get("item_uuid", "")).strip() != identity:
-                        continue
-                    available = int(row["quantity"])
-                    consumed = min(available, remaining)
-                    self.remove_inventory_item(str(row["name"]), consumed)
-                    remaining -= consumed
-        self.set_player_equipment(self.get_setting("player.equipment", {}))
+            allocations = allocate_recipe_ingredients(recipe, rows, quantity=quantity)
+            if allocations is None:
+                return False
+            for row, consumed in zip(rows, allocations):
+                if consumed:
+                    self.remove_inventory_item(str(row["name"]), consumed, item_id=str(row["id"]))
         self.append_history(
             "crafting", f"Consumed ingredients for {recipe.get('name', 'recipe')}."
         )
@@ -2148,11 +2154,16 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 "message": "The recipe result item is missing from the item catalog.",
             }
         count = max(1, int(process.get("quantity", 1)))
+        description = str(catalog.get("description") or "").strip()
+        fallback_description = f"Crafted {catalog['name']}."
+        if description in {"", str(recipe.get("notes") or "").strip(), fallback_description,
+                           f"Made by crafting {recipe['name']}."}:
+            description = str(recipe.get("result_item_description") or "").strip() or fallback_description
         self.add_inventory_item(
             name=str(catalog["name"]),
             category=str(catalog.get("category", "Consumable")),
             quantity=count,
-            description=str(catalog.get("description", "")),
+            description=description,
             value_base_units=max(0, int(catalog.get("value_base_units", 0) or 0)),
             metadata={"item_uuid": result_uuid, "quantity_unit": "each"},
         )
@@ -5014,7 +5025,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         subject_type = str(subject_type).strip().casefold()
         if subject_type not in {"skill", "inventory", "location"}:
             return asset
-        genre = adventure_image_genre(self.get_setting)
+        genre = adventure_genre_label(self.get_setting)
         style = self.get_setting("images.style", DEFAULT_IMAGE_STYLE)
         if subject_type == "skill":
             with self._connect() as connection:
@@ -5209,10 +5220,11 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
             if not isinstance(snapshot, dict):
                 return False
 
-            # Regenerating a story must not undo the player's current UI layout.
-            tab_layout = connection.execute(
-                "SELECT value_json FROM settings WHERE key = 'ui.tab_layout'"
-            ).fetchone()
+            # Keep these presentation preferences when restoring gameplay state.
+            presentation_settings = connection.execute(
+                "SELECT key, value_json FROM settings WHERE key IN "
+                "('ui.tab_layout', 'ui.location_image_mode', 'ui.location_image_pinned')"
+            ).fetchall()
             # Restore the complete snapshot before checking relationships. The
             # snapshot's alphabetical table order can put children before parents.
             connection.execute("PRAGMA defer_foreign_keys = ON")
@@ -5242,9 +5254,10 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     [tuple(row) for row in rows if isinstance(row, list)],
                 )
 
-            if tab_layout is not None:
-                connection.execute("INSERT OR REPLACE INTO settings(key, value_json) VALUES ('ui.tab_layout', ?)",
-                                   (tab_layout[0],))
+            connection.executemany(
+                "INSERT OR REPLACE INTO settings(key, value_json) VALUES (?, ?)",
+                presentation_settings,
+            )
             synchronize_container_records(connection, _upsert_item_catalog_entry)
             if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise sqlite3.IntegrityError("Snapshot contains invalid record relationships.")
@@ -6046,27 +6059,54 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
             self.append_history("calendar", f"Deleted calendar event: {clean_id}.")
         return True
 
+    def set_player_measurements(self, profile: dict[str, Any]) -> None:
+        """Store a character's dimensions and display preferences together."""
+        with self.transaction():
+            for field, value in normalize_character_measurements(profile).items():
+                self.set_setting(f"player.{field}", value)
+
     def get_player_equipment(self) -> dict[str, str]:
         """Reads current player equipment."""
 
         return normalize_equipment(
             self.get_setting("player.equipment", {}),
-            self.list_accessible_inventory_items(),
+            [item for item in self.list_inventory_items() if is_directly_carried(item)],
         )
 
     def set_player_equipment(self, equipment: Any) -> dict[str, str]:
         """Stores current player equipment and returns the normalized result."""
 
         with self.transaction():
+            before = self.list_inventory_items()
             accessible = self.list_accessible_inventory_items()
             clean_equipment = normalize_equipment(equipment, accessible)
             names = {name.casefold() for name in clean_equipment.values() if name}
             for item in accessible:
-                if item["name"].casefold() in names and (str(item.get("storage_location", "")).casefold() not in {"actively_carried", "actively carried", "on_person"} or item["metadata"].get("container_id")):
-                    self.move_inventory_item(str(item["id"]), "actively_carried")
-            self.set_setting("player.equipment", clean_equipment)
-            self._sync_inventory_equipped_flags(clean_equipment)
+                if item["name"].casefold() not in names or is_directly_carried(item):
+                    continue
+                item_id = str(item["id"])
+                error = move_error(item_id, "actively_carried", self.list_inventory_items(),
+                                   self.get_state_value("location", ""), self.player_carrying_capacity_lb(),
+                                   self.get_travel_locations(), check_capacity=False)
+                if error:
+                    raise ValueError(error)
+                self._relocate_inventory_item(item_id, "actively_carried")
+            self._store_player_equipment(clean_equipment)
+            self._check_inventory_capacity(before)
             return clean_equipment
+
+    def _sync_player_equipment(self, *, renamed: tuple[str, str] | None = None) -> None:
+        equipment = self.get_setting("player.equipment", {})
+        if renamed and isinstance(equipment, dict):
+            old_name, new_name = renamed
+            equipment = {slot: new_name if str(name).casefold() == old_name.casefold() else name
+                         for slot, name in equipment.items()}
+        carried = [item for item in self.list_inventory_items() if is_directly_carried(item)]
+        self._store_player_equipment(normalize_equipment(equipment, carried))
+
+    def _store_player_equipment(self, equipment: dict[str, str]) -> None:
+        self.set_setting("player.equipment", equipment)
+        self._sync_inventory_equipped_flags(equipment)
 
     def _sync_inventory_equipped_flags(self, equipment: dict[str, str]) -> None:
         """Keeps inventory flags aligned with the canonical equipment map."""
@@ -7416,7 +7456,7 @@ def _upsert_item_catalog_entry(
         row["metadata_json"],
         "item catalog metadata",
     )
-    for field in ("moveable", "storable", "weight_lb", "carrying_capacity_lb", "default_image", "skill_book"):
+    for field in ("moveable", "storable", "weight_lb", "carrying_capacity_lb", "equipment_slot", "default_image", "skill_book"):
         if field not in raw_metadata and field in existing_metadata:
             clean_metadata[field] = existing_metadata[field]
     if not str(raw_metadata.get("item_uuid", "")).strip():

@@ -1,4 +1,4 @@
-"""Wizard page for choosing and defining the world's species roster."""
+"""Editor for choosing and defining a world's species roster."""
 
 from pathlib import Path
 
@@ -6,19 +6,17 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QVBoxLayout, QWizard, QWizardPage,
+    QVBoxLayout, QWidget,
 )
 
 from ai_adventure.world_species import SpeciesLibrary, SpeciesProfile, bundled_species, normalize_world_species
 
 
-class WorldSpeciesPage(QWizardPage):
+class WorldSpeciesEditor(QWidget):
     roster_changed = Signal()
 
-    def __init__(self, wizard: QWizard, saved_species_dir: Path | None) -> None:
-        super().__init__(wizard)
-        self.setTitle("World Species")
-        self.setSubTitle("Choose which species inhabit your world.")
+    def __init__(self, parent: QWidget | None = None, *, saved_species_dir: Path | None = None) -> None:
+        super().__init__(parent)
         self.library = SpeciesLibrary(saved_species_dir) if saved_species_dir is not None else None
         self._bundled = sorted(bundled_species(), key=lambda profile: profile["name"].casefold())
         self._profiles: list[SpeciesProfile] = []

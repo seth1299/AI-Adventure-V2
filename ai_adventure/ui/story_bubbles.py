@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import re
 from typing import Any
+
+
+_QUOTED_DIALOGUE = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
 
 
 def split_story_bubble_segments(
@@ -15,6 +19,14 @@ def split_story_bubble_segments(
     if not source_text.strip():
         return []
 
+    quoted_ranges = []
+    for match in _QUOTED_DIALOGUE.finditer(source_text):
+        inner = match.group()[1:-1]
+        quoted_ranges.append((
+            match.start(), match.end(),
+            match.start() + 1 + len(inner) - len(inner.lstrip()),
+            match.end() - 1 - (len(inner) - len(inner.rstrip())),
+        ))
     speaker_ranges: list[tuple[int, int, dict[str, str]]] = []
     for raw_cue in speaker_cues if isinstance(speaker_cues, list) else []:
         if not isinstance(raw_cue, dict):
@@ -29,22 +41,19 @@ def split_story_bubble_segments(
             continue
         start = source_text.index(anchor_text)
         end = start + len(anchor_text)
+        # Some saved cues name the spoken words but leave their delimiters in the narration.
+        for quote_start, quote_end, inner_start, inner_end in quoted_ranges:
+            if quote_start <= start <= inner_start and inner_end <= end <= quote_end:
+                start, end = quote_start, quote_end
+                break
         if any(
             start < old_end and end > old_start
             for old_start, old_end, _old_cue in speaker_ranges
         ):
             continue
-        speaker_ranges.append(
-            (
-                start,
-                end,
-                {
-                    str(key): str(value)
-                    for key, value in raw_cue.items()
-                    if isinstance(key, str)
-                },
-            )
-        )
+        cue = {key: str(value) for key, value in raw_cue.items() if isinstance(key, str)}
+        cue["anchor_text"] = source_text[start:end]
+        speaker_ranges.append((start, end, cue))
     speaker_ranges.sort(key=lambda item: item[0])
 
     clean_sound_cues = [

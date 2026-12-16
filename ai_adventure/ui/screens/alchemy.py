@@ -3,7 +3,9 @@ from __future__ import annotations
 from ai_adventure.ui.common import *  # noqa: F401,F403
 from ai_adventure.ui.dialogues import *  # noqa: F401,F403
 from ai_adventure.calendar_system import build_calendar_snapshot, format_time_of_day
-from ai_adventure.crafting import crafting_progress_summary, evaluate_recipe_craftability, recipe_estimated_time
+from ai_adventure.crafting import (
+    crafting_progress_summary, evaluate_recipe_craftability, preview_crafting_queue, recipe_estimated_time,
+)
 from ai_adventure.ui.crafting_details import CraftingDetailsDialog
 
 
@@ -156,6 +158,19 @@ class AlchemyNotebookScreen(RepositoryBackedWidget):
         )
         self.recipe_craftability_label.setWordWrap(True)
         self.recipe_craftability_label.setObjectName("recipeCraftabilityLabel")
+        self.recipe_queue_preview = QGroupBox("Crafting Queue")
+        queue_layout = QVBoxLayout(self.recipe_queue_preview)
+        self.recipe_queue_list = QListWidget()
+        self.recipe_queue_list.setAccessibleName("Crafting queue in execution order")
+        self.recipe_queue_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.recipe_queue_list.setWordWrap(True)
+        self.recipe_queue_list.setMaximumHeight(105)
+        self.recipe_queue_list.setToolTip(
+            "The queue follows the order you check recipes. Earlier recipes can supply later ones. "
+            "Ingredients and tools are checked again when work starts."
+        )
+        queue_layout.addWidget(self.recipe_queue_list)
+        self.recipe_queue_preview.hide()
         self.recipe_craft_button = QPushButton("Craft / Continue Queue (0)")
         self.recipe_craft_button.setToolTip(
             "Work one step on each checked recipe, in the order added. "
@@ -276,6 +291,7 @@ class AlchemyNotebookScreen(RepositoryBackedWidget):
         layout = QVBoxLayout()
         layout.addWidget(form_widget)
         layout.addWidget(self.recipe_craftability_label)
+        layout.addWidget(self.recipe_queue_preview)
         crafting_controls = QHBoxLayout()
         crafting_controls.addWidget(self.recipe_craft_button)
         crafting_controls.addWidget(self.recipe_finish_button)
@@ -450,7 +466,11 @@ class AlchemyNotebookScreen(RepositoryBackedWidget):
             checkbox.toggled.connect(
                 lambda checked, identity=recipe_id: self._toggle_queued_recipe(identity, checked)
             )
-            self.recipe_table.setCellWidget(row_index, 0, checkbox)
+            queue_cell = QWidget()
+            queue_cell_layout = QHBoxLayout(queue_cell)
+            queue_cell_layout.setContentsMargins(0, 0, 0, 0)
+            queue_cell_layout.addWidget(checkbox, 0, Qt.AlignmentFlag.AlignCenter)
+            self.recipe_table.setCellWidget(row_index, 0, queue_cell)
             view_button = QPushButton("View")
             view_button.setAccessibleName(f"View {recipe.get('name', 'recipe')}")
             view_button.clicked.connect(
@@ -517,9 +537,11 @@ class AlchemyNotebookScreen(RepositoryBackedWidget):
 
         repository = self.repository()
         processes = repository.get_setting("crafting.processes", []) if repository else []
+        if not isinstance(processes, list):
+            processes = []
         continuing_ids = {
             str(item.get("recipe_id", "")) for item in processes if isinstance(item, dict)
-        } if isinstance(processes, list) else set()
+        }
         has_continuations = bool(continuing_ids.intersection(self._crafting_queue))
         has_new = any(identity not in continuing_ids for identity in self._crafting_queue)
         action = "Start / Continue" if has_continuations and has_new else "Continue" if has_continuations else "Start"
@@ -527,6 +549,17 @@ class AlchemyNotebookScreen(RepositoryBackedWidget):
         can_work = bool(repository and self._crafting_queue and repository.survival_status()["fate"] == "alive")
         self.recipe_craft_button.setEnabled(can_work)
         self.recipe_finish_button.setEnabled(can_work)
+        recipes_by_id = {str(recipe["id"]): recipe for recipe in self._recipe_rows}
+        queued = [recipes_by_id[identity] for identity in self._crafting_queue if identity in recipes_by_id]
+        self.recipe_queue_preview.setVisible(bool(repository and queued))
+        self.recipe_queue_list.clear()
+        if repository and queued:
+            inventory = repository.list_accessible_inventory_items()
+            statuses = preview_crafting_queue(queued, inventory, processes)
+            for index, (recipe, status) in enumerate(zip(queued, statuses), 1):
+                self.recipe_queue_list.addItem(f"{index}. {recipe['name']} — {status}")
+            row_height = self.recipe_queue_list.sizeHintForRow(0)
+            self.recipe_queue_list.setFixedHeight(2 * self.recipe_queue_list.frameWidth() + min(3, len(queued)) * row_height)
         row_index = self.recipe_table.currentRow()
         if repository is None or row_index < 0 or row_index >= len(self._recipe_rows):
             self.recipe_craftability_label.setText(

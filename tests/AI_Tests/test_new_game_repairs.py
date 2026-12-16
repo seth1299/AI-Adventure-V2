@@ -1,10 +1,13 @@
 import copy
 import json
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from ai_adventure.ai import gemini_service as g
+from ai_adventure.application.new_game_service import NewGameService
 from ai_adventure.ui.workers.gemini import GeminiNewGameWorker
 from tests.AI_Tests import test_gemini_service as fixtures
 
@@ -122,6 +125,115 @@ class NewGameRepairTests(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("Gemini is temporarily unavailable", failures[0])
         self.assertIn("4 repair attempts", failures[0])
+
+    def test_starting_party_and_item_weight_are_repaired_and_saved(self):
+        from google import genai
+
+        setup = self.packet["setup"]
+        setup["starting_npcs"] = [{
+            "npc_id": "npc_mira", "name": "Mira Holt", "location": "Kit's Hideout",
+            "description": "A scout with a wool cloak.", "description_mode": "exact",
+        }, {
+            "npc_id": "npc_tess", "name": "Tess Holt", "location": "Kit's Hideout",
+            "description": "A tailor in a yellow apron.", "description_mode": "exact",
+        }]
+        setup["starting_party_npc_ids"] = ["npc_mira"]
+        npc = {
+            "npc_id": "npc_mira", "name": "Mira Holt", "location": "Kit's Hideout",
+            "public_description": "A scout with a wool cloak.",
+            "player_facing_information": "Mira knows the hillside trails.",
+            "gender_identity": "Woman", "age": "30", "species": "Human",
+            "party_member": True,
+        }
+        contact = {
+            **npc, "npc_id": "npc_tess", "name": "Tess Holt", "party_member": False,
+            "public_description": "A tailor in a yellow apron.",
+            "player_facing_information": "Tess runs a clothing shop.",
+        }
+        entities = self.phase("entities_mechanics")
+        entities["starting_npcs"] = [contact, npc]
+        missing_weight = [dict(item) for item in entities["starting_items"]]
+        del missing_weight[0]["weight_lb"]
+        responses = [
+            self.phase("world_skeleton"), {**entities, "starting_items": missing_weight},
+            {
+                "starting_items": entities["starting_items"],
+                "starting_npcs": [contact, {
+                    **npc, "party_combat_style": "Scouts routes and spots hazards.",
+                    "party_skills": ["Tracking"], "party_equipment": [{
+                        "name": "Wool Cloak", "category": "Clothing", "quantity": 1,
+                        "weight_lb": 2, "equipment_slot": "outerwear",
+                    }],
+                }],
+            },
+            self.phase("opening_prose"),
+        ]
+        with patch.object(genai, "Client") as client:
+            request = client.return_value.interactions.create
+            request.side_effect = [SimpleNamespace(output_text=json.dumps(value)) for value in responses]
+            result = g.GeminiNarrationService(g.GeminiSettings(api_key="test-key")).generate_new_game_world_staged(self.packet)
+
+        self.assertEqual(request.call_count, 4)
+        repair = request.call_args_list[2].kwargs
+        self.assertEqual(set(repair["response_format"][0]["schema"]["properties"]), {"starting_items", "starting_npcs"})
+        self.assertIn("$.starting_items[0].weight_lb is required", repair["input"])
+        self.assertIn("$.starting_npcs[1].party_equipment is required", repair["input"])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repository = NewGameService.create_repository(Path(temp_dir), setup)
+            NewGameService.commit_generated_world(repository, setup, result)
+            member, = repository.list_party_members()
+            self.assertEqual(member["npc_id"], "npc_mira")
+            self.assertEqual(member["combat_style"], "Scouts routes and spots hazards.")
+            self.assertEqual(member["skills"], ["Tracking"])
+            cloak, = member["equipment"]
+            self.assertEqual(cloak["name"], "Wool Cloak")
+            self.assertEqual(cloak["metadata"]["weight_lb"], 2)
+            items = repository.list_inventory_items()
+            self.assertEqual(len(items), len(entities["starting_items"]))
+            self.assertTrue(all(item["metadata"]["weight_lb"] == 0.5 for item in items))
+
+    def test_suggested_npc_names_and_callsigns_survive_description_generation(self):
+        from google import genai
+
+        requested_names = ["Rosie", "Ghost", "Ellen", "Healer"]
+        setup = self.packet["setup"]
+        setup["starting_npcs"] = [
+            {"npc_id": f"npc_{index}", "name": name, "description_mode": "suggestion",
+             "description": "A companion in a coat."}
+            for index, name in enumerate(requested_names)
+        ]
+        npcs = [
+            {"npc_id": npc["npc_id"], "name": name, "location": "Kit's Hideout",
+             "public_description": "A traveler with a patched blue riding coat.",
+             "player_facing_information": "They arrived this morning.", "gender_identity": "Nonbinary",
+             "age": "30", "species": "Human", "party_member": False}
+            for npc, name in zip(setup["starting_npcs"], ["Rosie", "Ghost", "Ellen", "Iona"])
+        ]
+        rejected_npcs = [{**npcs[0], "name": "Roxie"}, {**npcs[1], "name": "Zero"}, *npcs[2:]]
+        roles_as_names = [*npcs[:3], {**npcs[3], "name": "Healer"}]
+        self.assertEqual(g._unfinalized_suggested_setup_paths(
+            json.dumps({"starting_npcs": roles_as_names}), self.packet,
+        ), ["starting_npcs[3].name"])
+        self.assertEqual(g._unfinalized_suggested_setup_paths(
+            json.dumps({"starting_npcs": npcs}), self.packet,
+        ), [])
+
+        responses = [self.phase("world_skeleton"),
+                     {**self.phase("entities_mechanics"), "starting_npcs": rejected_npcs},
+                     {"starting_npcs": npcs}, self.phase("opening_prose")]
+        with patch.object(genai, "Client") as client:
+            request = client.return_value.interactions.create
+            request.side_effect = [SimpleNamespace(output_text=json.dumps(value)) for value in responses]
+            result = g.GeminiNarrationService(g.GeminiSettings(api_key="test-key")).generate_new_game_world_staged(self.packet)
+
+        self.assertEqual(request.call_count, 4)
+        self.assertIn("name='Rosie'", request.call_args_list[2].kwargs["input"])
+        self.assertIn("name='Ghost'", request.call_args_list[2].kwargs["input"])
+        opening_prompt = request.call_args_list[3].kwargs["input"]
+        self.assertIn('"name":"Ghost"', opening_prompt)
+        self.assertNotIn('"name":"Zero"', opening_prompt)
+        self.assertEqual([event["payload"]["name"] for event in result.suggested_events
+                          if event["type"] == "NpcUpsertedEvent"], ["Rosie", "Ghost", "Ellen", "Iona"])
 
 
 if __name__ == "__main__":

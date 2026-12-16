@@ -77,11 +77,10 @@ class StatsScreen(RepositoryBackedWidget):
             return
 
         stats = repository.player_stats()
-        load = repository.inventory_load()
         progress = "Maximum level" if stats["level"] >= 20 else f"{stats['xp_to_next_level']} XP to next level"
         self.summary_label.setText(
             f"Level {stats['level']} · {stats['xp']} Player XP · {progress}\n"
-            f"Health {stats['health_current']}/{stats['health_max']} · Carried {load['weight_lb']:g}/{load['capacity_lb']:g} lb\n"
+            f"Health {stats['health_current']}/{stats['health_max']}\n"
             f"Unused rewards: {stats['reward_choices']} choices · {stats['skill_advances']} skill advances")
         survival = repository.survival_status()
         if survival["enabled"]:

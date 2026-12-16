@@ -14,7 +14,7 @@ BODY_PARTS = ["Head", "Torso", "Arms", "Hands", "Legs", "Feet"]
 HAND_SLOTS = ["Main Hand", "Off Hand"]
 
 
-EQUIPMENT_SLOTS = [*HAND_SLOTS, *BODY_PARTS, "Back"]
+EQUIPMENT_SLOTS = [*HAND_SLOTS, *BODY_PARTS, "Back", "Belt"]
 
 
 def empty_equipment() -> dict[str, str]:
@@ -39,6 +39,10 @@ def normalize_item_metadata(
     item_type = str(metadata.get("item_type", "") or "").strip().title()
     if clean_category.casefold() == "vehicle" and item_type in {"", "Item", "Container"}:
         item_type = "Vehicle"
+    is_tool_belt = bool(re.search(r"\btool[ -]?belt\b", clean_name, re.I))
+    tool_belt_container = is_tool_belt and (
+        item_type or clean_category.title()
+    ) in {"", "Item", "Tool", "Container", "Equipment", "Gear"}
 
     ordinary_container = (
         item_type in {"", "Item", "Tool", "Container"}
@@ -49,7 +53,7 @@ def normalize_item_metadata(
             clean_name.casefold(),
         )
     )
-    if isinstance(metadata.get("container"), dict) or ordinary_container:
+    if isinstance(metadata.get("container"), dict) or ordinary_container or tool_belt_container:
         item_type = "Vehicle" if item_type == "Vehicle" else "Container"
     if not item_type:
         if "weapon" in folded or any(word in folded for word in _WEAPON_HINTS):
@@ -80,6 +84,21 @@ def normalize_item_metadata(
     if metadata.get("manifest_name"):
         clean_metadata["manifest_name"] = str(metadata["manifest_name"])
 
+    declared_slot = str(metadata.get("equipment_slot") or "").strip().casefold()
+    if item_type not in {"Armor", "Vehicle"}:
+        if declared_slot == "belt":
+            clean_metadata["equipment_slot"] = "Belt"
+        elif item_type == "Container" and declared_slot in {"back", "main hand", "off hand"}:
+            clean_metadata["equipment_slot"] = declared_slot.title()
+        elif is_tool_belt or re.search(
+            r"\b(?:belt[ -](?:clip|loop|clasp|pouch|mounted|attachable|worn)|carabiner|"
+            r"(?:clips?|clipped|clasps?|attached) (?:onto|on to|to) (?:a |the |your )?belt)\b",
+            folded,
+        ):
+            clean_metadata["equipment_slot"] = "Belt"
+        elif item_type == "Container" and re.search(r"\b(backpack|satchel|knapsack)\b", clean_name, re.I):
+            clean_metadata["equipment_slot"] = "Back"
+
     if item_type == "Weapon":
         clean_metadata["weapon_hands"] = _normalize_weapon_hands(metadata.get("weapon_hands"), folded)
         return clean_metadata
@@ -106,8 +125,6 @@ def normalize_item_metadata(
         return clean_metadata
 
     if item_type in {"Container", "Vehicle"}:
-        if item_type == "Container" and (metadata.get("equipment_slot") == "Back" or re.search(r"\b(backpack|satchel|knapsack)\b", clean_name, re.I)):
-            clean_metadata["equipment_slot"] = "Back"
         container = _normalize_container_metadata(
             metadata.get("container", metadata)
         )
@@ -438,8 +455,14 @@ def item_is_valid_for_slot(item: dict[str, Any], slot: str) -> bool:
     if not metadata.get("moveable") or not metadata.get("storable"):
         return False
 
-    if slot == "Back":
-        return item_type == "container" and metadata.get("equipment_slot") == "Back"
+    if item_type == "container":
+        if _inventory_quantity(item) != 1:
+            return False
+        declared_slot = metadata.get("equipment_slot")
+        return slot == declared_slot if declared_slot else slot in HAND_SLOTS
+
+    if slot == "Belt":
+        return metadata.get("equipment_slot") == "Belt"
 
     if slot == "Main Hand":
         return item_type == "weapon"

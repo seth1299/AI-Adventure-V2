@@ -16,7 +16,6 @@ from ai_adventure.persistence.save_repository import SaveRepository
 from ai_adventure.events.event_applier import EventApplier
 from ai_adventure.stats import RANK_STATS
 from ai_adventure.ui.screens.stats import StatsScreen
-from ai_adventure.ui.screens.character import CharacterScreen
 from ai_adventure.ui.screens.inventory import InventoryScreen
 from ai_adventure.ui.wizards.new_game import NewGameWizard
 from tests.qt_test_case import QtTestCase
@@ -182,21 +181,18 @@ class StatsUiTests(QtTestCase):
             repository.replace_inventory_items([
                 {"name": "Backpack", "quantity": 1, "category": "Container", "description": "A wearable pack", "storage_location": "Store", "weight_lb": 2, "carrying_capacity_lb": 20,
                  "container": {"is_open": True, "contents_initialized": True, "contents": {"items": [], "currency_base_units": 0}}},
-                {"name": "Lantern", "quantity": 1, "category": "Tool", "description": "A portable light", "storage_location": "Store", "weight_lb": 1},
+                {"name": "Lantern", "quantity": 1, "category": "Tool", "description": "A portable light", "weight_lb": 1},
             ])
-            character = CharacterScreen(tts_enabled=False)
-            character.set_repository(repository)
-            character.resize(1000, 750)
-            character.show()
-            combo = character.equipment_combos["Back"]
-            combo.setCurrentIndex(combo.findData("Backpack"))
-            self.app.processEvents()
-            self.assertEqual(repository.inventory_load()["capacity_lb"], 70)
-            self.capture(character, "equipment")
             inventory = InventoryScreen()
             inventory.set_repository(repository)
             inventory.resize(1000, 650)
             inventory.show()
+            combo = inventory.equipment_combos["Back"]
+            combo.setCurrentIndex(combo.findData("Backpack"))
+            self.app.processEvents()
+            self.assertEqual(repository.inventory_load()["capacity_lb"], 50)
+            self.assertEqual(repository.inventory_load()["weight_lb"], 3)
+            self.capture(inventory, "equipment")
             lantern = next(item for item in repository.list_inventory_items() if item["name"] == "Lantern")
             pack = next(item for item in repository.list_inventory_items() if item["name"] == "Backpack")
             inventory._open_item_details(inventory._inventory_items["lantern"])
@@ -221,7 +217,7 @@ class StatsUiTests(QtTestCase):
                 raise errors[0]
             moved = next(item for item in repository.list_inventory_items() if item["name"] == "Lantern")
             self.assertEqual(moved["metadata"]["container_id"], str(pack["id"]))
-            self.assertEqual(repository.inventory_load()["weight_lb"], 3)
+            self.assertEqual(repository.inventory_load()["weight_lb"], 2)
+            self.assertIn("equipped cargo excluded from carry weight", inventory.carrying_label.text())
             self.capture(inventory, "inventory")
             inventory.close()
-            character.close()

@@ -176,27 +176,47 @@ class InventoryUiTests(QtTestCase):
             paths.saves_dir.mkdir()
             window = MainWindow(paths)
             self.addCleanup(window.close)
+            window.show()
 
             repository = SaveRepository.create_new_save(
                 paths.saves_dir,
                 "Load Transition Test",
             )
+            shell = window.game_shell
+            bound_at_selection = []
+
+            def remember_binding(_index: int) -> None:
+                if window.stack.currentWidget() is shell:
+                    bound_at_selection.append(
+                        (shell.inventory_screen.repository(), shell.stats_screen.repository())
+                    )
+
+            window.stack.currentChanged.connect(remember_binding)
             window.load_game_from_path(repository.db_path)
             repository.add_inventory_item("Post-bind Item", "Tool", 1, "x")
             repository.upsert_skill("Post-bind Skill", "x", 1)
-            refresh_loop = QEventLoop()
-            QTimer.singleShot(200, refresh_loop.quit)
-            refresh_loop.exec()
+            self.app.processEvents()
 
-            self.assertIs(window.stack.currentWidget(), window.game_shell)
+            self.assertIs(window.stack.currentWidget(), shell)
+            self.assertTrue(shell.isVisible())
             self.assertIsNotNone(window.active_repository)
-            self.assertEqual(
-                len(window.game_shell.inventory_screen._inventory_items),
-                len(repository.list_inventory_items()),
+            self.assertEqual(window.active_repository.db_path, repository.db_path)
+            self.assertEqual(bound_at_selection, [(window.active_repository, window.active_repository)])
+
+            shell.tabs.setCurrentWidget(shell.inventory_screen)
+            self.assertIn(
+                "Post-bind Item",
+                [
+                    button.text().splitlines()[0]
+                    for panel in shell.inventory_screen.location_panels
+                    for button in panel.item_buttons
+                ],
             )
-            self.assertEqual(
-                window.game_shell.stats_screen.skills_table.rowCount(),
-                len(repository.list_skills()),
+            shell.tabs.setCurrentWidget(shell.stats_screen)
+            skills = shell.stats_screen.skills_table
+            self.assertIn(
+                "Post-bind Skill",
+                [skills.item(row, 0).text() for row in range(skills.rowCount())],
             )
 
     def test_new_game_generation_progress_dialog_is_non_dismissible_and_staged(self) -> None:
@@ -536,6 +556,48 @@ class InventoryUiTests(QtTestCase):
         self.assertFalse(hasattr(dialog, "text_model_combo"))
         dialog.close()
 
+    def test_template_stats_give_each_skill_level_its_own_editing_space(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            dialog = NewGameTemplateManagerDialog(template_path=Path(directory) / "templates.json", tts_enabled=False)
+            try:
+                tabs = dialog.template_stats_tabs
+                dialog._template_editor_tabs.setCurrentWidget(tabs)
+                self.assertEqual(
+                    [tabs.tabText(index) for index in range(tabs.count())],
+                    ["Attributes", *(f"Level {level} Skills" for level in range(1, 6))],
+                )
+                self.assertTrue(tabs.widget(0).isAncestorOf(dialog.attribute_inputs["Strength"]))
+                dialog.skill_preset_combo.setCurrentIndex(dialog.skill_preset_combo.findData("custom"))
+                dialog.show()
+                edits = {1: "Streetwise", 5: "Master Cartography"}
+                for level, name in edits.items():
+                    tabs.setCurrentIndex(level)
+                    self.app.processEvents()
+                    table = dialog.skill_tables[level]
+                    self.assertTrue(table.isVisible())
+                    self.assertGreaterEqual(table.viewport().height(), 200)
+                    self.assertTrue(all(not other.isVisible() for other in dialog.skill_tables.values() if other is not table))
+                    dialog.skill_table_controls[level].findChild(QPushButton).click()
+                    row = next(row for row in range(table.rowCount()) if not table.isRowHidden(row))
+                    table.cellWidget(row, 1).setText(name)
+                    description = table.cellWidget(row, 2)
+                    self.assertIsInstance(description, QPlainTextEdit)
+                    description.setPlainText(f"Description for {name}\nA second line.")
+                    self.app.processEvents()
+                    self.assertGreaterEqual(table.rowHeight(row), 2 * description.fontMetrics().lineSpacing())
+
+                dialog._template_save_button.click()
+                [saved] = load_new_game_templates(dialog.template_path, normalize_setups=False)
+                self.assertEqual(
+                    saved.setup["skills"],
+                    [{"name": name, "description": f"Description for {name}\nA second line.", "level": level}
+                     for level, name in reversed(edits.items())],
+                )
+                tabs.setCurrentIndex(1)
+                self.assertEqual(dialog.skill_tables[1].cellWidget(0, 1).text(), edits[1])
+            finally:
+                dialog.close()
+
     def test_template_selection_reuses_widgets_without_mutating_templates(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             template_path = Path(temp_dir) / "new_game_templates.json"
@@ -591,8 +653,19 @@ class InventoryUiTests(QtTestCase):
                     normalize_setup=False,
                 )
             )
+            self.assertTrue(
+                save_new_game_template(
+                    template_path,
+                    {**second_setup, "starting_locations": [
+                        {"name": name} for name in ("Keep", "Forest", "Village", "Lake")
+                    ]},
+                    template_name="C Larger World",
+                    normalize_setup=False,
+                )
+            )
             original_file = template_path.read_bytes()
             dialog = NewGameTemplateManagerDialog(template_path=template_path)
+            self.assertEqual(dialog.starting_locations_table.rowCount(), 2)
             original_setups = [deepcopy(template.setup) for template in dialog.templates]
             pooled_widget_ids = {
                 id(widget)
@@ -633,6 +706,16 @@ class InventoryUiTests(QtTestCase):
                 if (widget := table.cellWidget(row, column)) is not None
             }
             self.assertEqual(current_widget_ids, pooled_widget_ids)
+            table = dialog.starting_locations_table
+            dialog.template_list.setCurrentRow(2)
+            self.assertEqual(table.rowCount(), 4)
+            largest_row = table.cellWidget(3, 0)
+            dialog.template_list.setCurrentRow(0)
+            self.assertTrue(table.isRowHidden(3))
+            dialog.template_list.setCurrentRow(2)
+            self.assertIs(table.cellWidget(3, 0), largest_row)
+            self.assertFalse(table.isRowHidden(3))
+            dialog.template_list.setCurrentRow(0)
             self.assertEqual(
                 [template.setup for template in dialog.templates],
                 original_setups,
@@ -741,6 +824,7 @@ class InventoryUiTests(QtTestCase):
                 new_game_templates_path=Path("templates.json"),
                 legacy_new_game_template_path=Path("legacy-template.json"),
                 app_settings_path=Path("app-settings.json"),
+                saved_species_dir=Path("saved_species"),
             ),
             sound_manager=None,
             app_settings={"audio": {}},
@@ -756,7 +840,9 @@ class InventoryUiTests(QtTestCase):
             MainWindow.open_new_game_templates(cast(MainWindow, window))
 
         self.assertFalse(dialog_type.call_args.kwargs["tts_enabled"])
+        self.assertEqual(dialog_type.call_args.kwargs["saved_species_dir"], window.app_paths.saved_species_dir)
         dialog_type.return_value.exec.assert_called_once_with()
+        dialog_type.return_value.deleteLater.assert_called_once_with()
 
     def test_new_game_wizard_calendar_settings_button_opens_dialog(self) -> None:
         wizard = NewGameWizard(tts_enabled=False)
@@ -1213,10 +1299,10 @@ class InventoryUiTests(QtTestCase):
             self.assertEqual(screen.custom_pronouns_input.text(), "Xe/Xem")
             self.assertFalse(screen.custom_pronouns_input.isHidden())
             self.assertTrue(screen.name_pronunciation_input.isHidden())
-            self.assertFalse(screen.stats_group.isHidden())
-            self.assertFalse(screen.equipment_group.isHidden())
             self.assertFalse(screen.condition_group.isHidden())
             self.assertEqual(screen.condition_label.text(), "Wounded")
+            self.assertIsInstance(screen.health_label, QLabel)
+            self.assertIs(screen.health_label.parentWidget(), screen.condition_group)
 
             she_index = screen.pronouns_combo.findData("She/Her")
             screen.pronouns_combo.setCurrentIndex(she_index)
@@ -1550,16 +1636,17 @@ class InventoryUiTests(QtTestCase):
             screen.show()
             self.app.processEvents()
 
-            headers = {
-                label.text()
+            headers = [
+                label.text().rsplit("  |  ", 1)[0]
                 for label in screen.findChildren(QLabel)
                 if label.text().startswith("AI Game Master")
-            }
+            ]
 
-            self.assertIn("AI Game Master  |  Live Game  |  Turn #1  |  Day 1, Morning", headers)
-            self.assertIn("AI Game Master  |  Out-of-Game  |  Day 1, Morning", headers)
-            self.assertIn("AI Game Master  |  Live Game  |  Turn #2  |  Day 1, Morning", headers)
-            self.assertNotIn("AI Game Master  |  Out-of-Game  |  Turn #2", headers)
+            self.assertEqual(headers, [
+                "AI Game Master  |  Live Game  |  Turn #1",
+                "AI Game Master  |  Out-of-Game",
+                "AI Game Master  |  Live Game  |  Turn #2",
+            ])
             screen.close()
 
     def test_story_speaker_cues_render_as_same_turn_named_bubbles(self) -> None:
@@ -1599,7 +1686,7 @@ class InventoryUiTests(QtTestCase):
             self.app.processEvents()
 
             headers = [
-                label.text()
+                label.text().rsplit("  |  ", 1)[0]
                 for label in screen.findChildren(QLabel)
                 if "  |  Live Game  |  Turn #" in label.text()
             ]
@@ -1607,11 +1694,11 @@ class InventoryUiTests(QtTestCase):
             self.assertEqual(
                 headers,
                 [
-                    "AI Game Master  |  Live Game  |  Turn #1  |  Day 1, Morning",
-                    "Mira  |  Live Game  |  Turn #1  |  Day 1, Morning",
-                    "AI Game Master  |  Live Game  |  Turn #1  |  Day 1, Morning",
-                    "Hooded Figure  |  Live Game  |  Turn #1  |  Day 1, Morning",
-                    "AI Game Master  |  Live Game  |  Turn #1  |  Day 1, Morning",
+                    "AI Game Master  |  Live Game  |  Turn #1",
+                    "Mira  |  Live Game  |  Turn #1",
+                    "AI Game Master  |  Live Game  |  Turn #1",
+                    "Hooded Figure  |  Live Game  |  Turn #1",
+                    "AI Game Master  |  Live Game  |  Turn #1",
                 ],
             )
             self.assertEqual(
@@ -1846,11 +1933,11 @@ class InventoryUiTests(QtTestCase):
             screen.set_repository(repository)
             self.app.processEvents()
 
-            speaker_header = next(
+            [speaker_header] = [
                 label
                 for label in screen.findChildren(QLabel)
-                if label.text() == "Mira  |  Live Game  |  Turn #1  |  Day 1, Morning"
-            )
+                if label.text().startswith("Mira  |  Live Game  |  Turn #1  |  ")
+            ]
             bubble = speaker_header.parentWidget()
             self.assertIsNotNone(bubble)
             assert bubble is not None
@@ -2875,16 +2962,10 @@ class InventoryUiTests(QtTestCase):
             ],
             lambda _item: None,
         )
-        button_texts = [button.text() for button in panel.item_buttons]
+        item_titles = [button.text().splitlines()[0] for button in panel.item_buttons]
 
-        self.assertIn("Steel Dagger\n0 Copper Pieces  ·  Weapon", button_texts)
-        self.assertIn(
-            "Healing Potions (x3)\n0 Copper Pieces  ·  Consumable",
-            button_texts,
-        )
-        self.assertIn(
-            "Food Rations (x3 days)\n0 Copper Pieces  ·  Consumable",
-            button_texts,
+        self.assertCountEqual(
+            item_titles, ["Steel Dagger", "Healing Potions (x3)", "Food Rations (x3 days)"],
         )
 
         panel.close()

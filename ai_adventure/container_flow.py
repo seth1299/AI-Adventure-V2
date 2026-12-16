@@ -8,15 +8,19 @@ from typing import Any
 
 from ai_adventure.items import normalize_item_metadata
 from ai_adventure.container_access import has_immediate_container_unlock_method
-from ai_adventure.inventory_storage import INVENTORY_STORAGE_RULE, inventory_access, move_error, capacity_error, inventory_load, carry_priority
+from ai_adventure.inventory_storage import INVENTORY_STORAGE_RULE, is_directly_carried, inventory_access, move_error, capacity_error
 
 
 CONTAINER_FLOW_RULE = (
     INVENTORY_STORAGE_RULE + " "
     "ContainerOpenedEvent and ContainerContentsTakenEvent may occur in the same turn, "
-    "in that order. Unknown contents are not empty: when contents_initialized is false, "
-    "include a complete contents manifest (currency_base_units and items) in "
-    "ContainerOpenedEvent. Initialize it once, after access checks succeed. Never "
+    "in that order. For ordinary empty containers, use the contents object "
+    '{"currency_base_units":0,"items":[]} when creating them. For intentionally undecided '
+    "contents, set contents_initialized false and supply a complete manifest on the first "
+    "permitted ContainerOpenedEvent. Consult state.item_catalog.items for plausible, "
+    "scene-appropriate item definitions when there is a reason to find something. Use the "
+    "empty manifest when nothing fits. For a new copy, give a complete item definition. "
+    "Use a bare database ID only for an item already stored there. Never "
     "replace already initialized contents. container_authority is private GM state; "
     "reveal its contents only after a permitted opening. Transfer rewards exclusively "
     "through ContainerContentsTakenEvent, including nested containers such as vials or "
@@ -32,6 +36,58 @@ CONTAINER_FLOW_RULE = (
 
 class ContainerFlowError(ValueError):
     """An inconsistent container turn must be repaired rather than committed."""
+
+
+def normalize_empty_container_payloads(response: Any) -> None:
+    """Accept unambiguous empty placeholders before checking the story contract."""
+    events = response.get("events") if isinstance(response, dict) else None
+    if not isinstance(events, list):
+        return
+    for event in events:
+        payload = event.get("payload") if isinstance(event, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        kind = event.get("type")
+        if kind == "InventoryItemAddedEvent":
+            container = payload.get("container")
+            if isinstance(container, dict) and container.get("contents") in (None, [], {}):
+                container["contents"] = {"currency_base_units": 0, "items": []}
+        elif kind == "ContainerOpenedEvent" and "contents" in payload and payload["contents"] in (None, [], {}):
+            # These placeholders supply no new information about saved contents.
+            del payload["contents"]
+
+
+def complete_empty_opening(events: list[dict[str, Any]], context: dict[str, Any], narrative: str) -> None:
+    """Record an omitted empty manifest only for an explicitly empty saved container opening."""
+    openings = [event for event in events if event.get("type") == "ContainerOpenedEvent"]
+    if len(openings) != 1 or any(event.get("type") == "ContainerContentsTakenEvent" for event in events):
+        return
+    payload = openings[0].get("payload", {})
+    name = str(payload.get("container_name", "")).strip().casefold()
+    if not name or "contents" in payload:
+        return
+    inventory = context.get("state", {}).get("inventory", {})
+    target = next((item for item in inventory.get("container_authority", inventory.get("items", []))
+                   if str(item.get("name", "")).strip().casefold() == name), None)
+    saved = (target or {}).get("metadata", {}).get("container", {})
+    manifest = saved.get("contents", {})
+    if saved.get("contents_initialized") is not False or manifest.get("items") or manifest.get("currency_base_units"):
+        return
+    if _narrates_empty_opening(name, narrative):
+        payload["contents"] = {"currency_base_units": 0, "items": []}
+
+
+def _narrates_empty_opening(name: str, narrative: str) -> bool:
+    nouns = set(re.findall(r"[a-z]+", name)) & {
+        "bag", "box", "case", "chest", "container", "crate", "pouch", "purse", "sack", "satchel", "vial",
+    }
+    subjects = [re.escape(name), "it", *(f"the {noun}" for noun in sorted(nouns))]
+    return bool(re.search(
+        rf"\b(?:(?:{'|'.join(subjects)})\s+(?:is|was|looks|appears|proves)|it's)\s+"
+        r"(?:(?:completely|entirely)\s+)?empty\s*(?=[.!?\n]|$)"
+        r"|\b(?:find|finds|found|reveals?)\s+nothing\s+inside\s*(?=[.!?\n]|$)",
+        narrative, re.IGNORECASE,
+    ))
 
 
 def selected_contents(
@@ -142,6 +198,8 @@ def container_event_issues(
     checks = context_packet.get("state", {}).get("skills", {}).get("resolved_checks_this_turn", [])
     interactions = {str(e.get("payload", {}).get("container_name", "")).strip().casefold()
                     for e in events if e.get("type") in {"ContainerOpenedEvent", "ContainerContentsTakenEvent"}}
+    transfers = {str(e.get("payload", {}).get("container_name", "")).strip().casefold()
+                 for e in events if e.get("type") == "ContainerContentsTakenEvent"}
     closed_additions = {str(e.get("payload", {}).get("item_name", "")).strip().casefold()
                         for e in events if e.get("type") == "InventoryItemAddedEvent"
                         and str(e.get("payload", {}).get("item_type", "")).casefold() in {"container", "vehicle"}}
@@ -227,6 +285,8 @@ def container_event_issues(
                     else:
                         target["storage_location"] = destination
                     target["metadata"]["storage_location"] = target["storage_location"]
+                    if not is_directly_carried(target):
+                        target["equipped"] = False
                     access = inventory_access(item_records, current_location, locations)
                 target_name = str(payload.get("target_name", payload.get("item_name", ""))).casefold()
                 target = next((item for item in item_records if str(item.get("name", "")).casefold() == target_name), None)
@@ -305,6 +365,13 @@ def container_event_issues(
                         container["contents_initialized"] = True
                     elif "contents" in payload:
                         raise ContainerFlowError("Already initialized contents cannot be replaced by an opening event.")
+                    manifest = container.get("contents", {})
+                    if (
+                        len(interactions) == 1 and name not in transfers
+                        and (manifest.get("items") or manifest.get("currency_base_units"))
+                        and _narrates_empty_opening(name, narrative_text)
+                    ):
+                        raise ContainerFlowError("Narration describes an empty container that has stored contents.")
                     container["is_open"] = True
                     container["contents_known"] = True
                     if authoritative_item:
@@ -326,8 +393,6 @@ def container_event_issues(
                     if any(item.get("metadata", {}).get("moveable", item.get("moveable", True)) is not True for item in taken):
                         raise ContainerFlowError("Selected contents include an item that cannot be moved/stored.")
                     prospective = deepcopy(item_records)
-                    cargo = inventory_load(prospective, base_capacity)["cargo"]
-                    taken.sort(key=lambda selected: carry_priority(selected, cargo), reverse=True)
                     for selected in taken:
                         selected_id = str(selected.get("id", ""))
                         if not selected_id:
@@ -338,6 +403,7 @@ def container_event_issues(
                         moved = next(item for item in prospective if str(item["id"]) == selected_id)
                         moved["metadata"].pop("container_id", None)
                         moved["metadata"]["storage_location"] = moved["storage_location"] = "actively_carried"
+                        moved["equipped"] = False
                     item_records = prospective
                     transferred_currency += currency
                     container["contents"] = remainder

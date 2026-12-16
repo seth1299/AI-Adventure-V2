@@ -664,6 +664,18 @@ class VisualAssetTests(unittest.TestCase):
                 )
             )
 
+            # Older versions cached the full genre list with the legacy spelling.
+            with source_repository.transaction() as connection:
+                connection.execute("UPDATE visual_assets SET image_genre = ? WHERE asset_id = ?",
+                                   ("cyberpunk_rpg_science_fiction", source_request.asset_id))
+            target_repository.set_setting("world.genre", "Cyberpunk, RPG, Sci-Fi")
+            reusable = find_reusable_inventory_asset(
+                images_dir=root / "images", saves_dir=saves_dir,
+                repository=target_repository, request=target_request,
+            )
+            self.assertIsNotNone(reusable)
+            self.assertEqual(reusable["source_path"], source_path)
+
     def test_save_assigns_player_and_location_ids(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             repository = SaveRepository.create_new_save(Path(temp_dir), "Identity Test")

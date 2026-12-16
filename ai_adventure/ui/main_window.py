@@ -3,8 +3,9 @@ from __future__ import annotations
 from ai_adventure.template_images import capture_template_image
 from ai_adventure.saved_characters import SavedCharacterLibrary
 from ai_adventure.ui.saved_characters import SavedCharactersDialog
-from ai_adventure.new_game_templates import save_template_image
+from ai_adventure.new_game_templates import resolve_template_character, save_template_image, setup_with_template_character
 from ai_adventure.application.opening_request import OpeningRequest, opening_request_path
+from ai_adventure.app.tutorial import TutorialCatalog, TutorialProgress
 
 from ai_adventure.ui.widgets.containers import CurrentPageStackedWidget
 
@@ -18,6 +19,8 @@ from ai_adventure.ui.image_sources import NewGameImageSourceDialog
 from ai_adventure.ui.game_shell import *  # noqa: F401,F403
 from ai_adventure.ui.game_shell import _DetachedTabWindow
 from ai_adventure.ui.screens.main_menu import MainMenuScreen
+from ai_adventure.ui.screens.help import ApplicationHelpDialog
+from ai_adventure.ui.tutorial import TutorialController
 from ai_adventure.ui.screens.story import StoryScreen
 from ai_adventure.ui.screens.character import CharacterScreen
 from ai_adventure.ui.screens.bestiary import BestiaryScreen
@@ -235,6 +238,11 @@ class MainWindow(QMainWindow):
         self._new_game_progress_dialog: _NewGameGenerationProgressDialog | None = None
         self._new_game_image_source_dialog: NewGameImageSourceDialog | None = None
         self.playtesting_build = is_playtesting_build()
+        self.tutorial = TutorialController(
+            TutorialCatalog(app_paths.tutorial_script_path, playtesting=self.playtesting_build),
+            TutorialProgress.load(app_paths.tutorial_progress_path),
+            self,
+        )
         self.ai_enabled = is_ai_enabled()
         self.tts_enabled = is_tts_enabled()
         self.app_settings = load_app_settings(
@@ -279,7 +287,8 @@ class MainWindow(QMainWindow):
         self._menu_music_watchdog.setInterval(1000)
         self._menu_music_watchdog.timeout.connect(self._ensure_main_menu_music)
 
-        self.saved_character_library = SavedCharacterLibrary(self.app_paths.saved_characters_dir)
+        self.saved_character_library = SavedCharacterLibrary(self.app_paths.saved_characters_dir, include_bundled=True)
+        self.saved_character_library.migrate_from(*self.app_paths.legacy_saved_character_dirs)
         self.main_menu = _ExtractedMainMenuScreen(
             saves_dir=self.app_paths.saves_dir,
             save_service=self.save_game_service,
@@ -288,6 +297,7 @@ class MainWindow(QMainWindow):
             on_settings=self.open_main_menu_settings,
             on_templates=self.open_new_game_templates,
             on_saved_characters=self.open_saved_characters,
+            on_help=self.open_application_help,
             application_name=self.application_name,
             new_game_label="New Playtest" if self.playtesting_build else "New Game",
             show_templates=not self.playtesting_build,
@@ -313,6 +323,14 @@ class MainWindow(QMainWindow):
         )
         self.game_shell.story_screen.opening_retry_requested.connect(self._retry_new_game_opening)
 
+        self.tutorial.register(
+            "main_menu", self.main_menu,
+            new_game=self.main_menu.new_game_button,
+            existing_saves=self.main_menu.save_combo,
+            settings=self.main_menu.settings_button,
+            help=self.main_menu.help_button,
+        )
+        self.game_shell.register_tutorial(self.tutorial)
         self.stack.addWidget(self.main_menu)
         self.stack.addWidget(self.game_shell)
 
@@ -388,6 +406,7 @@ class MainWindow(QMainWindow):
             self.app_paths.new_game_templates_path,
             legacy_template_path=self.app_paths.legacy_new_game_template_path,
             normalize_setups=False,
+            include_bundled=True,
         )
 
         def template_rows(setup: dict[str, Any], key: str) -> list[Any]:
@@ -514,67 +533,71 @@ class MainWindow(QMainWindow):
             on_save_and_exit=save_wizard_progress,
             on_save_as=lambda setup: save_wizard_progress(setup, save_as=True),
         )
-        loaded_template_baseline = (
-            wizard.build_setup() if loaded_template_name else None
-        )
-
-        while True:
-            if wizard.exec() != QDialog.DialogCode.Accepted:
-                return
-
-            clean_setup = wizard.build_setup()
-            template_save_name: str | None = None
-            image_template_name: str | None = None
-            if (
-                loaded_template_name
-                and loaded_template_baseline is not None
-                and template_setup_has_changes(loaded_template_baseline, clean_setup)
-            ):
-                template_action = self._prompt_for_modified_template_action(
-                    loaded_template_name
-                )
-                if template_action is None:
-                    continue
-                if template_action == "overwrite":
-                    template_save_name = loaded_template_name
-                elif template_action == "save_as_new":
-                    template_save_name = self._prompt_for_new_template_name(
-                        loaded_template_name
-                    )
-                    if template_save_name is None:
-                        continue
-            elif loaded_template_name:
-                # Unchanged forms still retain new uploads chosen in the final step.
-                image_template_name = loaded_template_name
+        try:
+            wizard.register_tutorial(self.tutorial)
+            loaded_template_baseline = (
+                wizard.build_setup() if loaded_template_name else None
+            )
 
             while True:
+                if wizard.exec() != QDialog.DialogCode.Accepted:
+                    return
+
                 clean_setup = wizard.build_setup()
-                try:
-                    self._create_new_game_from_setup(
-                        clean_setup,
-                        template_save_name=template_save_name,
-                        image_template_name=image_template_name,
-                        auto_save_template_if_available=loaded_template_name is None,
+                template_save_name: str | None = None
+                image_template_name: str | None = None
+                if (
+                    loaded_template_name
+                    and loaded_template_baseline is not None
+                    and template_setup_has_changes(loaded_template_baseline, clean_setup)
+                ):
+                    template_action = self._prompt_for_modified_template_action(
+                        loaded_template_name
                     )
-                    return
-                except DuplicateSaveTitleError as error:
-                    new_title = self._prompt_for_duplicate_save_title(
-                        clean_setup["title"],
-                        str(error),
-                    )
+                    if template_action is None:
+                        continue
+                    if template_action == "overwrite":
+                        template_save_name = loaded_template_name
+                    elif template_action == "save_as_new":
+                        template_save_name = self._prompt_for_new_template_name(
+                            loaded_template_name
+                        )
+                        if template_save_name is None:
+                            continue
+                elif loaded_template_name:
+                    # Unchanged forms still retain new uploads chosen in the final step.
+                    image_template_name = loaded_template_name
 
-                    if new_title is None:
-                        break
+                while True:
+                    clean_setup = wizard.build_setup()
+                    try:
+                        self._create_new_game_from_setup(
+                            clean_setup,
+                            template_save_name=template_save_name,
+                            image_template_name=image_template_name,
+                            auto_save_template_if_available=loaded_template_name is None,
+                        )
+                        return
+                    except DuplicateSaveTitleError as error:
+                        new_title = self._prompt_for_duplicate_save_title(
+                            clean_setup["title"],
+                            str(error),
+                        )
 
-                    wizard.title_input.setText(new_title)
-                except Exception:
-                    LOGGER.exception("Failed to create new game.")
-                    QMessageBox.critical(
-                        self,
-                        "New Game Failed",
-                        "Could not create a new game.",
-                    )
-                    return
+                        if new_title is None:
+                            break
+
+                        wizard.title_input.setText(new_title)
+                    except Exception:
+                        LOGGER.exception("Failed to create new game.")
+                        QMessageBox.critical(
+                            self,
+                            "New Game Failed",
+                            "Could not create a new game.",
+                        )
+                        return
+        finally:
+            wizard.deleteLater()
 
     def _start_new_playtest(self) -> None:
         """Creates an isolated save without invoking setup generation or Gemini."""
@@ -628,6 +651,11 @@ class MainWindow(QMainWindow):
         repository.set_setting("theme", self.menu_theme)
         self.open_repository(repository)
 
+    def open_application_help(self) -> None:
+        dialog = ApplicationHelpDialog(self, self.tutorial)
+        dialog.exec()
+        dialog.deleteLater()
+
     def open_main_menu_settings(self) -> None:
         """Opens app-level settings from the Main Menu."""
 
@@ -643,11 +671,13 @@ class MainWindow(QMainWindow):
             on_restore_defaults=lambda settings: self._apply_app_settings(settings, persist=True),
         )
 
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            self._apply_app_settings(self.app_settings, persist=False)
-            return
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            settings = dialog.build_settings() if accepted else self.app_settings
+        finally:
+            dialog.deleteLater()
 
-        self._apply_app_settings(dialog.build_settings(), persist=True)
+        self._apply_app_settings(settings, persist=accepted)
 
     def open_saved_characters(self) -> None:
         dialog = SavedCharactersDialog(self.saved_character_library, self)
@@ -661,6 +691,9 @@ class MainWindow(QMainWindow):
             self,
             template_path=self.app_paths.new_game_templates_path,
             legacy_template_path=self.app_paths.legacy_new_game_template_path,
+            saved_character_library=getattr(self, "saved_character_library", None),
+            saved_species_dir=self.app_paths.saved_species_dir,
+            include_bundled=True,
             sound_manager=self.sound_manager,
             audio_defaults=self.app_settings["audio"],
             voice_options=_narrator_voice_options(self.narration_player),
@@ -669,38 +702,52 @@ class MainWindow(QMainWindow):
             custom_voice_storage_path=self.app_paths.app_settings_path,
             tts_enabled=self.tts_enabled,
         )
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _choose_new_game_template_setup(
         self,
     ) -> tuple[bool, dict[str, Any] | None, str | None]:
         """Asks whether a new game should start blank or from a saved template."""
 
-        choice = QMessageBox(self)
+        choice = QDialog(self)
+        choice.setObjectName("newGameChoice")
         choice.setWindowTitle("New Game")
-        choice.setText("How would you like to start this new game?")
-        scratch_button = choice.addButton(
-            "Start From Scratch",
-            QMessageBox.ButtonRole.AcceptRole,
-        )
-        template_button = choice.addButton(
-            "Load Template",
-            QMessageBox.ButtonRole.ActionRole,
-        )
-        cancel_button = choice.addButton(QMessageBox.StandardButton.Cancel)
-        choice.exec()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        scratch_button = buttons.addButton("Start From Scratch", QDialogButtonBox.ButtonRole.AcceptRole)
+        template_button = buttons.addButton("Load Template", QDialogButtonBox.ButtonRole.ActionRole)
+        self.tutorial.register("new_game_choice", choice, scratch=scratch_button, load_template=template_button)
+        layout = QVBoxLayout(choice)
+        prompt = QLabel("How would you like to start this new game?")
+        prompt.setWordWrap(True)
+        layout.addWidget(prompt)
+        layout.addWidget(buttons)
+        layout.addStretch()
+        if self.tutorial.has_unread(choice):
+            # Leave room below the chooser buttons for the first-time card.
+            available_height = self.screen().availableGeometry().height() - 48
+            height = max(310, 13 * choice.fontMetrics().lineSpacing())
+            choice.resize(560, min(height, available_height))
 
-        clicked_button = choice.clickedButton()
-
-        if clicked_button == cancel_button:
+        template_selected = QDialog.DialogCode.Accepted + 1
+        buttons.accepted.connect(choice.accept)
+        buttons.rejected.connect(choice.reject)
+        template_button.clicked.connect(lambda: choice.done(template_selected))
+        scratch_button.setDefault(True)
+        result = choice.exec()
+        choice.deleteLater()
+        if result == QDialog.DialogCode.Rejected:
             return False, None, None
 
-        if clicked_button != template_button:
+        if result != template_selected:
             return True, None, None
 
         templates = load_new_game_templates(
             self.app_paths.new_game_templates_path,
             legacy_template_path=self.app_paths.legacy_new_game_template_path,
+            include_bundled=True,
         )
 
         if not templates:
@@ -729,10 +776,26 @@ class MainWindow(QMainWindow):
                 if not template.compatible:
                     QMessageBox.warning(self, "Older rules template", "This template predates Stats and cannot start a new adventure. It has not been changed; create a new Stats template.")
                     return False, None, None
+                setup = template.setup
+                try:
+                    character = resolve_template_character(
+                        setup, getattr(self, "saved_character_library", None), bundled_only=template.bundled,
+                    )
+                    if character is not None:
+                        setup = setup_with_template_character(setup, character)
+                except (OSError, ValueError) as error:
+                    QMessageBox.warning(self, "Saved Character Unavailable", str(error))
+                    return False, None, None
+                if character is not None:
+                    try:
+                        setup = normalize_new_game_setup(setup)
+                    except ValueError:
+                        # Partial templates can be completed in the wizard.
+                        pass
                 return (
                     True,
                     self._template_setup_with_available_title(
-                        template.setup,
+                        setup,
                         template_name=template.name,
                     ),
                     template.name,
@@ -783,6 +846,7 @@ class MainWindow(QMainWindow):
                 self.app_paths.new_game_templates_path,
                 legacy_template_path=self.app_paths.legacy_new_game_template_path,
                 normalize_setups=False,
+                include_bundled=True,
             )
         }
         suggested_name = f"{source_name} Copy"
@@ -862,6 +926,7 @@ class MainWindow(QMainWindow):
                     template_path,
                     legacy_template_path=self.app_paths.legacy_new_game_template_path,
                     normalize_setups=False,
+                    include_bundled=True,
                 )
             }
             if prompt_for_name and clean_name.casefold() in existing_names:
@@ -882,6 +947,7 @@ class MainWindow(QMainWindow):
                 setup,
                 template_name=clean_name,
                 normalize_setup=False,
+                legacy_template_path=self.app_paths.legacy_new_game_template_path,
             ):
                 QMessageBox.warning(
                     self,
@@ -980,6 +1046,7 @@ class MainWindow(QMainWindow):
                 self.app_paths.new_game_templates_path,
                 clean_setup,
                 legacy_template_path=self.app_paths.legacy_new_game_template_path,
+                include_bundled=True,
             )
 
         if effective_template_name:
@@ -987,6 +1054,7 @@ class MainWindow(QMainWindow):
                 self.app_paths.new_game_templates_path,
                 {**clean_setup, "title": effective_template_name},
                 template_name=effective_template_name,
+                legacy_template_path=self.app_paths.legacy_new_game_template_path,
             )
             if saved:
                 repository.set_setting("new_game.template_name", effective_template_name)

@@ -134,20 +134,62 @@ class LocationImagePanelTests(QtTestCase):
         self.assertFalse(self.panel.isVisible())
         self.assertFalse(self.panel.content.isVisible())
 
-    def test_switching_tabs_hides_overlay_and_returning_restores_it(self) -> None:
+    def test_switching_tabs_keeps_auto_preview_closed_on_return(self) -> None:
         tabs = QTabWidget()
         tabs.addTab(self.screen, "Conversation")
         tabs.addTab(QWidget(), "Other")
         tabs.resize(1000, 750)
         tabs.show()
         self.settle()
+        self.panel.reveal_button.click()
         self.assertTrue(self.panel.content.isVisible())
         tabs.setCurrentIndex(1)
         self.settle()
         self.assertTrue(self.panel.content.isHidden())
         tabs.setCurrentIndex(0)
         self.settle()
+        self.assertTrue(self.panel.content.isHidden())
+        self.panel.pin_checkbox.click()
+        tabs.setCurrentIndex(1)
+        tabs.setCurrentIndex(0)
+        self.settle()
         self.assertTrue(self.panel.content.isVisible())
+
+    def test_click_dismisses_hover_preview_immediately(self) -> None:
+        QTest.mouseMove(self.panel.reveal_button)
+        self.settle()
+        self.assertTrue(self.panel.content.isVisible())
+        QTest.mouseClick(self.panel.reveal_button, Qt.MouseButton.LeftButton)
+        self.settle()
+        self.assertTrue(self.panel.content.isHidden())
+        QTest.mouseClick(self.panel.reveal_button, Qt.MouseButton.LeftButton)
+        self.assertTrue(self.panel.content.isVisible())
+
+    def test_keep_invisible_overrides_pin_hover_and_new_location_and_persists(self) -> None:
+        self.repository.set_setting(StoryScreen.LOCATION_IMAGE_PINNED_SETTING, True)
+        self.repository.capture_message_snapshot("before-hiding-preview")
+        screen = self.make_screen(SaveRepository(self.repository.db_path))
+        panel = screen.location_image_panel
+        self.assertTrue(panel.pin_checkbox.isChecked())
+        panel.hide_checkbox.click()
+        self.assertFalse(panel.pin_checkbox.isChecked())
+        self.assertTrue(panel.content.isHidden())
+        self.assertFalse(panel.reveal_button.isEnabled())
+        self.repository.set_state_value("location", "Courtyard")
+        screen.refresh()
+        QTest.mouseMove(panel.reveal_button)
+        panel.reveal()
+        self.settle()
+        self.assertTrue(panel.content.isHidden())
+
+        self.assertTrue(self.repository.rollback_message("before-hiding-preview"))
+        reopened = self.make_screen(SaveRepository(self.repository.db_path)).location_image_panel
+        self.assertTrue(reopened.hide_checkbox.isChecked())
+        self.assertTrue(reopened.content.isHidden())
+        reopened.hide_checkbox.click()
+        self.assertTrue(reopened.reveal_button.isEnabled())
+        reopened.reveal_button.click()
+        self.assertTrue(reopened.content.isVisible())
 
     def test_image_still_opens_full_size_viewer(self) -> None:
         with patch("ai_adventure.ui.primitives._open_image_viewer") as viewer:

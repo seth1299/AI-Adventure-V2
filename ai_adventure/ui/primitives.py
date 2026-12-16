@@ -7,14 +7,20 @@ from ai_adventure.ui.image_file_dialog import ImageFileDialog, image_picker_dire
 
 from ai_adventure.ui.widgets.inputs import configure_wrapped_text
 
+from hashlib import sha256
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Any, Callable, TypeVar, cast
 
-from PySide6.QtCore import QObject, QSize, Qt, QTime, QTimer, Signal
-from PySide6.QtGui import QImageReader, QPixmap, QTextCursor, QWheelEvent
+from PySide6.QtCore import (
+    QObject, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTime, QTimer, Signal,
+)
+from PySide6.QtGui import (
+    QColor, QImageReader, QMouseEvent, QPainter, QPainterPath, QPen,
+    QPixmap, QTextCursor, QTransform, QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QFormLayout, QGraphicsPixmapItem,
     QGraphicsScene, QGraphicsView, QGroupBox, QHBoxLayout, QLabel, QListWidget,
@@ -184,8 +190,80 @@ class _ImageViewerGraphicsView(QGraphicsView):
         super().wheelEvent(event)
 
 
+class _CropImageView(_ImageViewerGraphicsView):
+    """Select a rectangle in source-image pixels while crop mode is active."""
+
+    selection_changed = Signal(QRect)
+
+    def __init__(self, scene: QGraphicsScene) -> None:
+        super().__init__(scene)
+        self._crop_bounds = QRect()
+        self.selection = QRect()
+        self._selection_start: QPointF | None = None
+
+    def set_crop_mode(self, bounds: QRect = QRect(), selection: QRect = QRect()) -> None:
+        self._crop_bounds = bounds
+        self._selection_start = None
+        self.viewport().unsetCursor()
+        if bounds.isEmpty():
+            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        else:
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        self._set_selection(selection)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if not self._crop_bounds.isEmpty() and event.button() == Qt.MouseButton.LeftButton:
+            point = self.mapToScene(event.position().toPoint())
+            if QRectF(self._crop_bounds).contains(point):
+                self._selection_start = point
+                self._set_selection(QRect())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._selection_start is not None:
+            self._update_selection(event)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._selection_start is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._update_selection(event)
+            self._selection_start = None
+            return
+        super().mouseReleaseEvent(event)
+
+    def _update_selection(self, event: QMouseEvent) -> None:
+        point = self.mapToScene(event.position().toPoint())
+        box = QRectF(self._selection_start, point).normalized()
+        selection = box.toAlignedRect().intersected(self._crop_bounds) if not box.isEmpty() else QRect()
+        self._set_selection(selection)
+        event.accept()
+
+    def _set_selection(self, selection: QRect) -> None:
+        self.selection = selection
+        self.viewport().update()
+        self.selection_changed.emit(selection)
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        super().drawForeground(painter, rect)
+        if self.selection.isEmpty():
+            return
+        selection = QRectF(self.selection)
+        shade = QPainterPath()
+        shade.addRect(QRectF(self._crop_bounds))
+        shade.addRect(selection)
+        painter.fillPath(shade, QColor(0, 0, 0, 145))
+        outline = QPen(QColor("white"))
+        outline.setCosmetic(True)
+        painter.setPen(outline)
+        painter.drawRect(selection)
+
+
 class ImageViewerDialog(QDialog):
-    """Resizable viewer for generated images with fit, zoom, and pan support."""
+    """Resizable image viewer with zoom, pan, and a reversible display crop."""
 
     def __init__(
         self,
@@ -193,6 +271,7 @@ class ImageViewerDialog(QDialog):
         pixmap: QPixmap,
         title: str = "Image",
         parent: QWidget | None = None,
+        image_path: Path | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title or "Image")
@@ -207,13 +286,22 @@ class ImageViewerDialog(QDialog):
         self.setMinimumSize(520, 420)
         self.setSizeGripEnabled(True)
 
-        self._pixmap = pixmap
+        self._pixmap = QPixmap(pixmap)
+        if not self._pixmap.isNull():
+            self._pixmap.setDevicePixelRatio(1.0)
+        self._bounds = QRect(0, 0, self._pixmap.width(), self._pixmap.height())
+        self._crop_settings, self._crop_key = self._image_crop_settings(image_path)
+        saved_crop = (self._crop_settings.value(self._crop_key, QRect(), type=QRect)
+                      if self._crop_settings is not None else QRect())
+        self._crop = saved_crop.intersected(self._bounds)
+        self._before_crop_view: tuple[QTransform, QPointF] | None = None
         self._scene = QGraphicsScene(self)
         self._image_item: QGraphicsPixmapItem | None = None
-        if not pixmap.isNull():
-            self._image_item = self._scene.addPixmap(pixmap)
+        if not self._pixmap.isNull():
+            self._image_item = self._scene.addPixmap(self._pixmap)
+            self._show_displayed_crop()
 
-        self._view = _ImageViewerGraphicsView(self._scene)
+        self._view = _CropImageView(self._scene)
         self._view.setObjectName("imageViewerGraphicsView")
         self._view.setBackgroundBrush(Qt.GlobalColor.black)
         self._view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
@@ -240,6 +328,17 @@ class ImageViewerDialog(QDialog):
         actual_button = QPushButton("100%")
         actual_button.setToolTip("Show the image at its original size")
         actual_button.clicked.connect(self._show_actual_size)
+        self.crop_button = QPushButton("Crop…")
+        self.crop_button.setToolTip("Crop the view without changing the image file")
+        self.crop_button.clicked.connect(self._start_crop)
+        self.crop_button.setEnabled(self._image_item is not None)
+        self.reset_crop_button = QPushButton("Reset crop")
+        self.reset_crop_button.clicked.connect(self._reset_crop)
+        self.apply_crop_button = QPushButton("Apply crop")
+        self.apply_crop_button.clicked.connect(self._apply_crop)
+        self.cancel_crop_button = QPushButton("Cancel crop")
+        self.cancel_crop_button.clicked.connect(self._cancel_crop)
+        self._view.selection_changed.connect(lambda selection: self.apply_crop_button.setEnabled(not selection.isEmpty()))
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.accept)
 
@@ -250,14 +349,106 @@ class ImageViewerDialog(QDialog):
         controls.addWidget(actual_button)
         controls.addWidget(self._zoom_label)
         controls.addStretch()
+        for button in (self.crop_button, self.reset_crop_button, self.apply_crop_button, self.cancel_crop_button):
+            controls.addWidget(button)
         controls.addWidget(close_button)
 
         layout = QVBoxLayout()
+        self._crop_hint = QLabel("Drag a rectangle around the part of the image you want to keep.")
+        self._crop_hint.setWordWrap(True)
+        layout.addWidget(self._crop_hint)
         layout.addWidget(self._view, 1)
         layout.addLayout(controls)
         self.setLayout(layout)
+        self._show_crop_controls(False)
         self.resize(900, 700)
-        QTimer.singleShot(0, self._fit_image)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._fit_image()
+
+    @staticmethod
+    def _image_crop_settings(path: Path | None) -> tuple[QSettings | None, str]:
+        if path is None:
+            return None, ""
+        try:
+            source = path.resolve()
+            version = source.stat()
+            settings_path = AppPaths.create().app_data_dir / "image_viewer.ini"
+        except OSError:
+            return None, ""
+        identity = f"{source}\n{version.st_size}\n{version.st_mtime_ns}"
+        key = sha256(identity.encode("utf-8")).hexdigest()
+        return QSettings(str(settings_path), QSettings.Format.IniFormat), f"crops/{key}"
+
+    def _show_pixmap(self, pixmap: QPixmap) -> None:
+        if self._image_item is not None:
+            self._image_item.setPixmap(pixmap)
+            self._scene.setSceneRect(self._image_item.boundingRect())
+
+    def _show_displayed_crop(self) -> None:
+        self._show_pixmap(self._pixmap if self._crop.isEmpty() else self._pixmap.copy(self._crop))
+
+    def _show_crop_controls(self, editing: bool) -> None:
+        self.crop_button.setVisible(not editing)
+        self.reset_crop_button.setVisible(not editing)
+        self.reset_crop_button.setEnabled(not self._crop.isEmpty())
+        self.apply_crop_button.setVisible(editing)
+        self.cancel_crop_button.setVisible(editing)
+        self._crop_hint.setVisible(editing)
+        self.layout().activate()
+
+    def _start_crop(self) -> None:
+        if self._image_item is None:
+            return
+        self._before_crop_view = (self._view.transform(), self._view.mapToScene(self._view.viewport().rect().center()))
+        self._show_pixmap(self._pixmap)
+        self._view.set_crop_mode(self._bounds, self._crop)
+        self._show_crop_controls(True)
+        self._fit_image()
+
+    def _apply_crop(self) -> None:
+        if self._view.selection.isEmpty():
+            return
+        selection = self._view.selection
+        self._finish_crop()
+        self._save_crop(selection if selection != self._bounds else QRect())
+
+    def _reset_crop(self) -> None:
+        self._save_crop(QRect())
+
+    def _save_crop(self, crop: QRect) -> None:
+        self._crop = crop
+        if self._crop_settings is not None:
+            if crop.isEmpty():
+                self._crop_settings.remove(self._crop_key)
+            else:
+                self._crop_settings.setValue(self._crop_key, crop)
+            self._crop_settings.sync()
+        self._show_displayed_crop()
+        self.reset_crop_button.setEnabled(not crop.isEmpty())
+        self._fit_image()
+
+    def _finish_crop(self) -> None:
+        self._before_crop_view = None
+        self._view.set_crop_mode()
+        self._show_crop_controls(False)
+
+    def _cancel_crop(self) -> None:
+        if self._before_crop_view is None:
+            return
+        transform, center = self._before_crop_view
+        self._finish_crop()
+        self._show_displayed_crop()
+        self._view.setTransform(transform)
+        self._view.centerOn(center)
+        self._update_zoom_label()
+
+    def reject(self) -> None:
+        if self._before_crop_view is not None:
+            self._cancel_crop()
+        else:
+            super().reject()
 
     def _zoom_by(self, factor: float) -> None:
         """Zooms around the current view anchor."""
@@ -268,7 +459,7 @@ class ImageViewerDialog(QDialog):
         self._update_zoom_label()
 
     def _fit_image(self) -> None:
-        """Fits the complete image within the available viewer area."""
+        """Fits the displayed image within the available viewer area."""
 
         if self._image_item is None:
             return
@@ -301,13 +492,17 @@ def _open_image_viewer(label: ClickableImageLabel) -> None:
     image_path = str(label.property("imageViewerPath") or "").strip()
     if not image_path:
         return
-    pixmap = QPixmap(image_path)
+    reader = QImageReader(image_path)
+    reader.setAutoTransform(True)
+    pixmap = QPixmap.fromImage(reader.read())
+    del reader
     if pixmap.isNull():
         return
     dialog = ImageViewerDialog(
         pixmap=pixmap,
         title=str(label.property("imageViewerTitle") or "Image"),
         parent=label.window(),
+        image_path=Path(image_path),
     )
     dialog.exec()
 

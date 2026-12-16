@@ -97,20 +97,21 @@ class NewGameOpeningTests(QtTestCase):
         from ai_adventure.visual_assets import build_visual_asset_requests
 
         art = self.root / "bundled"
-        (art / "skills").mkdir(parents=True)
+        (art / "skills" / "art_styles" / "digital_art").mkdir(parents=True)
         (art / "items").mkdir()
-        skill_path = art / "skills" / "alchemy.png"
+        skill_path = art / "skills" / "art_styles" / "digital_art" / "first_aid.png"
         item_path = art / "items" / "Backpack.png"
         Image.new("RGBA", (64, 64), (100, 80, 50, 128)).save(skill_path)
         Image.new("RGB", (64, 64), (40, 70, 100)).save(item_path)
         coordinator = self.window.game_shell.visual_asset_coordinator
         with patch("ai_adventure.bundled_images.bundled_images_root", return_value=art):
-            self.repository.upsert_skill("Alchemy", "Brew potions.", 1)
+            self.repository.set_setting("world.genre", "Cyberpunk, RPG, Science fiction")
+            self.repository.upsert_skill("First Aid", "Stabilize injuries.", 1)
             self.repository.add_crafting_item(
                 name="Backpack", description="A leather pack.", default_image="items/Backpack.png",
             )
             requests = [request for request in build_visual_asset_requests(self.repository)
-                        if request.display_name in {"Alchemy", "Backpack"}]
+                        if request.display_name in {"First Aid", "Backpack"}]
             self.assertEqual(len(requests), 2)
 
             def choose(dialog):

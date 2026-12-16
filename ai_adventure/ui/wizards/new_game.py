@@ -4,8 +4,10 @@ from ai_adventure.template_images import normalize_template_images
 from ai_adventure.saved_characters import SavedCharacterLibrary
 from ai_adventure.ui.saved_characters import SavedCharactersDialog, save_profile
 from ai_adventure.character_identity import normalize_character_age
-from ai_adventure.ui.widgets.character_identity import CharacterAgeInput, CharacterSpeciesCombo
-from ai_adventure.ui.wizards.world_species import WorldSpeciesPage
+from ai_adventure.ui.widgets.character_identity import CharacterAgeInput, CharacterMeasurements, CharacterSpeciesCombo
+from ai_adventure.ui.widgets.world_species import WorldSpeciesEditor
+from ai_adventure.ui.tutorial import TutorialController
+from ai_adventure.story_preferences import SCI_FI_GENRE, normalize_game_genres
 
 from PySide6.QtWidgets import QWidgetAction, QListView
 from PySide6.QtGui import QStandardItemModel
@@ -48,7 +50,7 @@ DEFAULT_STARTING_SKILLS = (
     ("Ranged Weapons", "Use, maintain, and handle ranged weapons such as bows, crossbows, and firearms."),
 )
 DEFAULT_GAME_GENRES = (
-    "Fantasy", "Science fiction", "Mystery", "Detective", "Horror",
+    "Fantasy", SCI_FI_GENRE, "Mystery", "Detective", "Horror",
     "Survival", "Historical", "Adventure", "Romance", "Western",
     "Post-apocalyptic", "Political intrigue", "Space opera", "Cozy life",
 )
@@ -65,10 +67,10 @@ DEFAULT_STARTER_ITEM_SUGGESTIONS = (
     ("Alembic", "A small distilling vessel used for careful chemical or alchemical work.", ("fantasy", "historical", "steampunk"), False),
     ("Alchemy Flasks", "A padded set of small containers for prepared reagents and mixtures.", ("fantasy", "historical", "steampunk"), False),
     ("Spellbook", "A personal volume of magical notes, formulae, or rituals.", ("fantasy",), True),
-    ("Pistol", "A compact firearm with ammunition appropriate to the setting.", ("western", "historical", "detective", "science fiction", "cyberpunk", "steampunk", "post-apocalyptic"), False),
-    ("Datapad", "A handheld electronic device for notes, records, or reference material.", ("science fiction", "space opera", "cyberpunk"), False),
-    ("Comms Device", "A portable device for sending and receiving messages.", ("science fiction", "space opera", "cyberpunk", "post-apocalyptic"), False),
-    ("Repair Kit", "A compact collection of tools and supplies for field repairs.", ("science fiction", "space opera", "cyberpunk", "steampunk", "post-apocalyptic"), False),
+    ("Pistol", "A compact firearm with ammunition appropriate to the setting.", ("western", "historical", "detective", "sci-fi", "cyberpunk", "steampunk", "post-apocalyptic"), False),
+    ("Datapad", "A handheld electronic device for notes, records, or reference material.", ("sci-fi", "space opera", "cyberpunk"), False),
+    ("Comms Device", "A portable device for sending and receiving messages.", ("sci-fi", "space opera", "cyberpunk", "post-apocalyptic"), False),
+    ("Repair Kit", "A compact collection of tools and supplies for field repairs.", ("sci-fi", "space opera", "cyberpunk", "steampunk", "post-apocalyptic"), False),
 )
 DEFAULT_GAME_QUESTS = (
     "Find the Missing Courier",
@@ -216,7 +218,7 @@ class _MultiChoiceInput(QWidget):
         layout.addWidget(self.button)
 
     def _add_choice(self, choice: str, *, checked: bool) -> None:
-        clean = str(choice or "").strip()
+        clean = normalize_game_genres(choice)
         if not clean or clean.casefold() in {name.casefold() for name in self._checks}:
             if clean and checked:
                 for name, checkbox in self._checks.items():
@@ -599,7 +601,13 @@ class NewGameWizard(QWizard):
         self._apply_theme()
 
         self._build_adventure_page()
-        self.world_species_page = WorldSpeciesPage(self, saved_species_dir)
+        self.world_species_page = QWizardPage(self)
+        self.world_species_page.setTitle("World Species")
+        self.world_species_page.setSubTitle("Choose which species inhabit your world.")
+        self.world_species_editor = WorldSpeciesEditor(self.world_species_page, saved_species_dir=saved_species_dir)
+        species_layout = QVBoxLayout(self.world_species_page)
+        species_layout.setContentsMargins(0, 0, 0, 0)
+        species_layout.addWidget(self.world_species_editor)
         self.addPage(self.world_species_page)
         self._build_ai_settings_page()
         self._build_api_key_page()
@@ -629,6 +637,18 @@ class NewGameWizard(QWizard):
 
         if template_setup is not None:
             self.load_setup(template_setup)
+
+    def register_tutorial(self, tutorial: TutorialController) -> None:
+        tutorial.register(
+            "wizard_adventure", self.page(self.adventure_page_id),
+            name=self.title_input, world_details=self.world_context_input,
+        )
+        tutorial.register("wizard_world_species", self.world_species_page, roster=self.world_species_editor.roster)
+        tutorial.register(
+            "wizard_starting_locations", self.page(self.starting_locations_page_id),
+            add_location=self.add_starting_location_button,
+        )
+        tutorial.register("wizard_character", self.page(self.character_page_id), name=self.character_name_input)
 
     def _configure_tab_navigation(self) -> None:
         """Makes Tab traverse controls instead of indenting multiline editors."""
@@ -693,7 +713,7 @@ class NewGameWizard(QWizard):
             elif len(description) > len(current["description"]):
                 current["description"] = description
             current["magic_related"] = current["magic_related"] or magic_related
-            current["genres"].update(str(genre).strip().casefold() for genre in genres if str(genre).strip())
+            current["genres"].update(normalize_game_genres(genre).casefold() for genre in genres if str(genre).strip())
         return [
             {**item, "genres": tuple(sorted(item["genres"]))}
             for item in sorted(merged.values(), key=lambda entry: entry["name"].casefold())
@@ -1347,7 +1367,7 @@ class NewGameWizard(QWizard):
             ),
             "opening_scene_request": self.opening_scene_request_input.toPlainText(),
             "world_context": self.world_context_input.toPlainText(),
-            "world_species": self.world_species_page.species(),
+            "world_species": self.world_species_editor.species(),
         }
 
         if self._template_images:
@@ -1397,7 +1417,7 @@ class NewGameWizard(QWizard):
             clean_setup["start_location_mode"],
         )
         self.world_context_input.setPlainText(clean_setup["world_context"])
-        self.world_species_page.set_species(clean_setup["world_species"])
+        self.world_species_editor.set_species(clean_setup["world_species"])
         self.starting_locations_table.setRowCount(0)
 
         for location in clean_setup["starting_locations"]:
@@ -1789,7 +1809,7 @@ class NewGameWizard(QWizard):
         layout.addRow("World Details:", self.world_context_input)
         page.setLayout(layout)
 
-        self.addPage(page)
+        self.adventure_page_id = self.addPage(page)
 
     def _build_api_key_page(self) -> None:
         """Builds the local Gemini API-key and consent page."""
@@ -1825,8 +1845,8 @@ class NewGameWizard(QWizard):
             minimum_height=240,
         )
 
-        add_location_button = QPushButton("Add Location")
-        add_location_button.clicked.connect(
+        self.add_starting_location_button = QPushButton("Add Location")
+        self.add_starting_location_button.clicked.connect(
             lambda: self._append_starting_location_row({})
         )
 
@@ -1840,7 +1860,7 @@ class NewGameWizard(QWizard):
             stretch_columns={0, 1, 4},
             compact_columns={2, 3, 5},
         )
-        layout.addWidget(_button_row(add_location_button, self._clear_table_button(
+        layout.addWidget(_button_row(self.add_starting_location_button, self._clear_table_button(
             self.starting_locations_table, "starting locations",
             after_clear=self._refresh_starting_location_dropdowns)))
         layout.addWidget(self.starting_locations_table)
@@ -1856,7 +1876,7 @@ class NewGameWizard(QWizard):
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         page.setLayout(layout)
 
-        self.addPage(page)
+        self.starting_locations_page_id = self.addPage(page)
 
     def _append_starting_location_row(self, location: dict[str, Any]) -> None:
         """Adds one requested starting location row to the wizard table."""
@@ -2226,7 +2246,11 @@ class NewGameWizard(QWizard):
 
         page = QWizardPage()
         page.setTitle("NPCs")
-        page.setSubTitle("Add starting NPCs the player character may know.")
+        page.setSubTitle(
+            "Add starting NPCs the player character may know. Suggestion lets the AI develop "
+            "the description. It keeps names and callsigns like Ellen or Ghost, and names "
+            "characters entered as a role like Healer."
+        )
 
         self.starting_npcs_table = _AppTableWidget(0, 5)
         self.starting_npcs_table.setHorizontalHeaderLabels(
@@ -2576,9 +2600,10 @@ class NewGameWizard(QWizard):
         self._preferred_character_species = ""
         self.character_species_combo = CharacterSpeciesCombo()
         self.character_species_combo.activated.connect(self._remember_character_species)
-        self.world_species_page.roster_changed.connect(self._sync_character_species)
+        self.world_species_editor.roster_changed.connect(self._sync_character_species)
         self._sync_character_species()
         self.character_age_input = CharacterAgeInput()
+        self.character_measurements = CharacterMeasurements()
 
         self.appearance_input = QTextEdit()
         self.backstory_input = QTextEdit()
@@ -2589,7 +2614,7 @@ class NewGameWizard(QWizard):
         self.character_capacity_input.setValue(50)
         self.character_capacity_input.setReadOnly(True)
         self.character_capacity_input.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.character_capacity_input.setToolTip("Derived from Strength × 5 lb. Directly carried containers add bonuses.")
+        self.character_capacity_input.setToolTip("Derived from Strength × 5 lb. Cargo in equipped containers is tracked separately during play.")
         self.character_notes_input = QTextEdit()
 
         self.appearance_input.setPlaceholderText("Appearance, clothing, visible traits, voice...")
@@ -2612,6 +2637,7 @@ class NewGameWizard(QWizard):
         layout.addRow("Custom Pronouns:", self.character_custom_pronouns_input)
         layout.addRow("Species:", self.character_species_combo)
         layout.addRow("Age:", self.character_age_input)
+        self.character_measurements.add_rows(layout)
         layout.addRow("Appearance:", self.appearance_input)
         layout.addRow("Backstory:", self.backstory_input)
         layout.addRow("Base carrying capacity:", self.character_capacity_input)
@@ -2625,7 +2651,7 @@ class NewGameWizard(QWizard):
         self._preferred_character_species = self.character_species_combo.currentData() or ""
 
     def _sync_character_species(self) -> None:
-        self.character_species_combo.set_species(self.world_species_page.species(), self._preferred_character_species)
+        self.character_species_combo.set_species(self.world_species_editor.species(), self._preferred_character_species)
 
     def _character_profile_from_controls(self) -> dict[str, Any]:
         return {
@@ -2634,6 +2660,7 @@ class NewGameWizard(QWizard):
             "pronouns": self._character_pronouns_from_controls(),
             "species": self.character_species_combo.currentData() or "",
             "age": self.character_age_input.age(),
+            **self.character_measurements.profile(),
             "appearance": self.appearance_input.toPlainText(),
             "backstory": self.backstory_input.toPlainText(),
             "notes": self.character_notes_input.toPlainText(),
@@ -2646,6 +2673,7 @@ class NewGameWizard(QWizard):
         self._preferred_character_species = character.get("species") or ""
         self._sync_character_species()
         self.character_age_input.setValue(normalize_character_age(character.get("age")) or 0)
+        self.character_measurements.set_profile(character)
         self.appearance_input.setPlainText(character["appearance"])
         self.backstory_input.setPlainText(character["backstory"])
         self.character_notes_input.setPlainText(character["notes"])
@@ -2678,7 +2706,7 @@ class NewGameWizard(QWizard):
         dialog.deleteLater()
         if character is None:
             return
-        self._saved_character_id = character.id
+        self._saved_character_id = None if character.bundled else character.id
         self._load_character_profile(character.profile)
         self._template_images = [image for image in self._template_images if image["subject_type"] != "player"]
         if character.portrait is not None:

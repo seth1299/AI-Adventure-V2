@@ -20,7 +20,7 @@ from ai_adventure.saved_characters import CHARACTER_PROFILE_FIELDS, SavedCharact
 from ai_adventure.template_images import capture_template_image
 from ai_adventure.ui.image_file_dialog import ImageFileDialog
 from ai_adventure.ui.primitives import _NoWheelComboBox
-from ai_adventure.ui.widgets.character_identity import CharacterAgeInput
+from ai_adventure.ui.widgets.character_identity import CharacterAgeInput, CharacterMeasurements
 from ai_adventure.visual_assets import save_scaled_png
 
 
@@ -63,12 +63,15 @@ class SavedCharactersDialog(QDialog):
         self.empty_label = QLabel("No saved characters yet.")
         self.create_button = QPushButton("New Character…", self)
         self.edit_button = QPushButton("Edit…", self)
+        self.duplicate_button = QPushButton("Duplicate", self) if not choose else None
         self.delete_button = QPushButton("Delete…", self)
         self.use_button = QPushButton("Use Character", self)
         close = QPushButton("Close", self)
         self.use_button.setVisible(choose)
         self.create_button.clicked.connect(lambda: self._edit(None))
         self.edit_button.clicked.connect(lambda: self._edit(self._current()))
+        if self.duplicate_button is not None:
+            self.duplicate_button.clicked.connect(self._duplicate)
         self.delete_button.clicked.connect(self._delete)
         self.use_button.clicked.connect(self._choose)
         close.clicked.connect(self.reject)
@@ -85,7 +88,10 @@ class SavedCharactersDialog(QDialog):
 
         margins = layout.contentsMargins()
         controls_width = preferred_width - margins.left() - margins.right()
-        buttons = [self.create_button, self.edit_button, self.delete_button]
+        buttons = [self.create_button, self.edit_button]
+        if self.duplicate_button is not None:
+            buttons.append(self.duplicate_button)
+        buttons.append(self.delete_button)
         actions = [self.use_button, close] if choose else [close]
         for button in buttons + actions:
             # The wizard stylesheet's minimum width can be smaller than the label.
@@ -112,7 +118,8 @@ class SavedCharactersDialog(QDialog):
         self.list_widget.clear()
         selected_row = 0
         for index, character in enumerate(self.characters):
-            self.list_widget.addItem(f"{character.display_name}  ·  {character.modified_at:%Y-%m-%d %I:%M %p}")
+            detail = "Bundled" if character.bundled else f"{character.modified_at:%Y-%m-%d %I:%M %p}"
+            self.list_widget.addItem(f"{character.display_name}  ·  {detail}")
             if character.id == selected_id:
                 selected_row = index
         self.empty_label.setVisible(not self.characters)
@@ -124,9 +131,13 @@ class SavedCharactersDialog(QDialog):
         return self.characters[row] if 0 <= row < len(self.characters) else None
 
     def _sync_buttons(self, *_args) -> None:
-        selected = self._current() is not None
-        for button in (self.edit_button, self.delete_button, self.use_button):
-            button.setEnabled(selected)
+        character = self._current()
+        editable = character is not None and not character.bundled
+        self.edit_button.setEnabled(editable)
+        self.delete_button.setEnabled(editable)
+        self.use_button.setEnabled(character is not None)
+        if self.duplicate_button is not None:
+            self.duplicate_button.setEnabled(character is not None)
 
     def _choose(self, *_args) -> None:
         if character := self._current():
@@ -146,6 +157,8 @@ class SavedCharactersDialog(QDialog):
         species = QLineEdit(profile.get("species", ""))
         age = CharacterAgeInput()
         age.setValue(normalize_character_age(profile.get("age")) or 0)
+        measurements = CharacterMeasurements()
+        measurements.set_profile(profile)
         pronouns_combo = _NoWheelComboBox()
         pronouns_combo.setObjectName("pronouns")
         for option in CHARACTER_PRONOUN_OPTIONS:
@@ -170,6 +183,7 @@ class SavedCharactersDialog(QDialog):
                 form.addRow("Custom pronouns", custom_pronouns)
                 form.addRow("Species", species)
                 form.addRow("Age", age)
+                measurements.add_rows(form)
                 continue
             widget = QPlainTextEdit(profile.get(field, "")) if field in {"appearance", "backstory", "notes"} else QLineEdit(profile.get(field, ""))
             widget.setObjectName(field)
@@ -228,6 +242,17 @@ class SavedCharactersDialog(QDialog):
 
         upload.clicked.connect(upload_portrait)
         show_portrait()
+        if character is not None and character.bundled:
+            editor.setWindowTitle("Bundled Character")
+            for widget in (*fields.values(), library_name, species, age, custom_pronouns, pronouns_combo, upload):
+                widget.setEnabled(False)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            buttons.rejected.connect(editor.reject)
+            form.addRow(buttons)
+            editor.exec()
+            editor.deleteLater()
+            return
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         save = buttons.button(QDialogButtonBox.StandardButton.Save)
         name = fields["name"]
@@ -245,6 +270,7 @@ class SavedCharactersDialog(QDialog):
             updated["pronouns"] = normalize_character_pronouns(selected_pronouns)
             updated["species"] = species.text()
             updated["age"] = age.age()
+            updated.update(measurements.profile())
             saved_portrait = {**portrait, "display_name": updated["name"]} if portrait else None
             try:
                 saved_id = self.library.save(updated, saved_portrait, character_id=character.id if character else None,
@@ -258,6 +284,24 @@ class SavedCharactersDialog(QDialog):
         buttons.accepted.connect(save_edits)
         editor.exec()
         editor.deleteLater()
+
+    def _duplicate(self) -> None:
+        character = self._current()
+        if character is None:
+            return
+        try:
+            existing = {entry.display_name.casefold() for entry in self.library.list()}
+            base_name = f"{character.display_name} Copy"
+            name = base_name
+            suffix = 2
+            while name.casefold() in existing:
+                name = f"{base_name} {suffix}"
+                suffix += 1
+            saved_id = self.library.save(character.profile, character.portrait, library_name=name)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Could Not Duplicate Character", str(error))
+            return
+        self._reload(saved_id)
 
     def _delete(self) -> None:
         character = self._current()

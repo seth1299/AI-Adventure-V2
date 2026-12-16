@@ -3375,6 +3375,7 @@ class GeminiServiceTests(unittest.TestCase):
                     "name": f"Useful Item {index}",
                     "category": "Tool",
                     "quantity": 1,
+                    "weight_lb": 0.5,
                     "quantity_unit": "each",
                     "storage_location": "actively_carried",
                     "description": "A useful personal item.",
@@ -4870,6 +4871,7 @@ class GeminiServiceTests(unittest.TestCase):
                             },
                         ],
                         "result": "Reveals faint hidden script.",
+                        "result_item_description": "A vial of pale, glassy tincture.",
                         "notes": "Useful for ledger work.",
                         "value_base_units": 18,
                     }
@@ -5088,6 +5090,8 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertEqual(result.known_crafting_items[1]["value_base_units"], 28)
         self.assertEqual(result.known_crafting_items[1]["category"], "Reagent")
         self.assertEqual(result.known_crafting_recipes[0]["name"], "Mistglass Tincture")
+        self.assertEqual(result.known_crafting_recipes[0]["result_item_description"],
+                         "A vial of pale, glassy tincture.")
         self.assertEqual(
             result.known_crafting_recipes[0]["value_base_units"],
             18,

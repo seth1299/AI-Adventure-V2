@@ -125,6 +125,10 @@ class StoryTurnService:
             })(repository.get_active_merchant_npc_id()),
             out_of_game_correction=correction_request,
             mechanical_events=repository.list_mechanical_events(limit=40),
+            reagent_search_actions=[
+                action.text for index, action in enumerate(player_actions, 1)
+                if action.action_type == "do" and index not in (inactive_actions or {})
+            ] if player_actions else None,
         )
         if subjects and conversation_mode == "live_game":
             recent_ids = [entry.id for entry in state.history.entries if entry.id is not None]

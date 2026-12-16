@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from ai_adventure.inventory_storage import metadata, pounds
+from ai_adventure.inventory_storage import inventory_item_base_name, metadata, pounds
 
 
 def sort_inventory_items(
@@ -45,7 +45,7 @@ def _sort_value(item: dict[str, Any], field: str, descending: bool = False) -> A
     if field == "weight":
         weight = inventory_row_weight(item)
         return weight if weight is not None else float("-inf" if descending else "inf")
-    return str(item.get("name", "") or "").casefold()
+    return inventory_item_base_name(item).casefold()
 
 
 def _nonnegative_int(value: Any) -> int:

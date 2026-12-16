@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - the packaged build includes RapidFuzz.
         return SequenceMatcher(None, left.casefold(), right.casefold()).ratio() * 100
 
 from ai_adventure.app.api_key_store import read_api_key
-from ai_adventure.bundled_images import adventure_image_genre
+from ai_adventure.bundled_images import adventure_image_genre, reusable_image_genre_keys
 from ai_adventure.ai.image_styles import (
     DEFAULT_IMAGE_STYLE,
     image_style_metadata,
@@ -649,6 +649,8 @@ def find_reusable_visual_asset(
     genre = adventure_image_genre(repository.get_setting)
     if not genre or not saves_dir.is_dir():
         return None
+    genre_keys = reusable_image_genre_keys(genre)
+    genre_parameters = ", ".join("?" for _ in genre_keys)
 
     target_description = " ".join(request.description.split()).casefold()
     target_name = " ".join(request.display_name.split()).casefold()
@@ -669,13 +671,13 @@ def find_reusable_visual_asset(
             try:
                 connection.row_factory = sqlite3.Row
                 rows = connection.execute(
-                    """
+                    f"""
                     SELECT asset_id, display_name, visual_description, basic_name, filename
                     FROM visual_assets
-                    WHERE subject_type = ? AND status = 'ready' AND image_genre = ?
+                    WHERE subject_type = ? AND status = 'ready' AND image_genre IN ({genre_parameters})
                       AND image_style = ? AND resolution_tier = ?
                     """,
-                    (request.subject_type.casefold(), genre, target_style, target_resolution),
+                    (request.subject_type.casefold(), *genre_keys, target_style, target_resolution),
                 ).fetchall()
             finally:
                 connection.close()

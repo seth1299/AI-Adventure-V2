@@ -3,10 +3,16 @@ from __future__ import annotations
 from ai_adventure.stats import ATTRIBUTES, RULES_VERSION, rank_stats, starting_attributes, point_buy_cost
 from ai_adventure.survival import normalize_survival_setup
 
-from ai_adventure.ui.widgets.inputs import FeatureToggleCheckBox
+from ai_adventure.ui.widgets.inputs import FeatureToggleCheckBox, configure_wrapped_text
 from ai_adventure.audio.tts_settings import DEFAULT_TTS_VOLUME_PERCENT, active_player_voice_spec_from_audio
 from ai_adventure.audio.voices import PLAYER_SAMPLE_TEXT
 from ai_adventure.calendar_system import DEFAULT_CALENDAR_SETTINGS, normalize_calendar_settings
+from ai_adventure.inventory_storage import inventory_item_base_name
+from ai_adventure.new_game_templates import resolve_template_character, setup_with_template_character, template_character_reference
+from ai_adventure.saved_characters import CHARACTER_IDENTITY_FIELDS, SavedCharacterLibrary
+from ai_adventure.ui.widgets.character_identity import CharacterMeasurements
+from ai_adventure.ui.saved_characters import SavedCharactersDialog
+from ai_adventure.ui.widgets.world_species import WorldSpeciesEditor
 
 from PySide6.QtWidgets import QFileDialog
 
@@ -1351,6 +1357,10 @@ class MainMenuSettingsDialog(QDialog):
         self.theme_combo.setCurrentText(clean_settings["theme"])
 
         self.font_family_combo = QComboBox()
+        self.font_family_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.font_family_combo.setMinimumContentsLength(len("System Default"))
         self.font_family_combo.addItem("System Default", "")
         installed_families = sorted(
             {
@@ -1373,7 +1383,6 @@ class MainMenuSettingsDialog(QDialog):
         self.font_size_spin.setRange(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE)
         self.font_size_spin.setValue(int(appearance["font_size"]))
         self.font_size_spin.setSuffix(" pt")
-        self._apply_font_family_item_fonts()
         self.font_family_combo.currentIndexChanged.connect(
             lambda _index: self._preview_appearance()
         )
@@ -1383,7 +1392,6 @@ class MainMenuSettingsDialog(QDialog):
 
         self.music_enabled_checkbox = FeatureToggleCheckBox('Music')
         self.music_enabled_checkbox.setChecked(bool(audio["music_enabled"]))
-        self.music_enabled_checkbox.toggled.connect(self._sync_audio_control_visibility)
         self.music_upload_button = QPushButton("Upload Music...")
         self.music_upload_button.clicked.connect(
             lambda _checked=False: self._upload_audio_file("music")
@@ -1403,9 +1411,6 @@ class MainMenuSettingsDialog(QDialog):
         self.sound_effects_enabled_checkbox = FeatureToggleCheckBox('Sound effects')
         self.sound_effects_enabled_checkbox.setChecked(
             bool(audio["sound_effects_enabled"])
-        )
-        self.sound_effects_enabled_checkbox.toggled.connect(
-            self._sync_audio_control_visibility
         )
         self.sound_effects_upload_button = QPushButton("Upload Sound Effects...")
         self.sound_effects_upload_button.clicked.connect(
@@ -1427,9 +1432,6 @@ class MainMenuSettingsDialog(QDialog):
         self.background_ambience_enabled_checkbox = FeatureToggleCheckBox('Background ambience')
         self.background_ambience_enabled_checkbox.setChecked(
             bool(audio["background_ambience_enabled"])
-        )
-        self.background_ambience_enabled_checkbox.toggled.connect(
-            self._sync_audio_control_visibility
         )
         self.background_ambience_upload_button = QPushButton(
             "Upload Background Ambience..."
@@ -1471,7 +1473,10 @@ class MainMenuSettingsDialog(QDialog):
         self.tts_settings_widget: TTSSettingsWidget | None = None
         self._custom_calendar_settings = dict(GREGORIAN_CALENDAR_SETTINGS)
 
-        form = QFormLayout()
+        # Row visibility is set during binding. Parent the form first so those
+        # rows cannot briefly appear as independent windows on Windows.
+        content = QWidget(self)
+        form = QFormLayout(content)
         self._audio_form = form
         form.addRow("Theme Preference:", self.theme_combo)
         form.addRow("Text Font:", self.font_family_combo)
@@ -1540,8 +1545,6 @@ class MainMenuSettingsDialog(QDialog):
         button_row.addWidget(self.restore_defaults_button)
         button_row.addWidget(cancel_button)
 
-        content = QWidget()
-        content.setLayout(form)
         self.settings_scroll_area = QScrollArea()
         self.settings_scroll_area.setWidgetResizable(True)
         self.settings_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
@@ -1550,7 +1553,6 @@ class MainMenuSettingsDialog(QDialog):
         layout.addWidget(self.settings_scroll_area, 1)
         layout.addLayout(button_row)
         self.setLayout(layout)
-        self._sync_audio_control_visibility()
         self._preview_appearance()
 
     def _restore_default_settings(self) -> None:
@@ -1581,7 +1583,6 @@ class MainMenuSettingsDialog(QDialog):
         finally:
             for control, was_blocked in zip(controls, blocked):
                 control.blockSignals(was_blocked)
-        self._sync_audio_control_visibility()
         self._preview_appearance()
         if self.on_restore_defaults is not None:
             self.on_restore_defaults(defaults)
@@ -1700,22 +1701,6 @@ class MainMenuSettingsDialog(QDialog):
         )
         self._apply_font_family_item_fonts()
 
-    def _sync_audio_control_visibility(self, _checked: bool | None = None) -> None:
-        """Shows each volume control only while its feature is enabled."""
-
-        self._audio_form.setRowVisible(
-            self.music_volume_control,
-            self.music_enabled_checkbox.isChecked(),
-        )
-        self._audio_form.setRowVisible(
-            self.sound_effects_volume_control,
-            self.sound_effects_enabled_checkbox.isChecked(),
-        )
-        self._audio_form.setRowVisible(
-            self.background_ambience_volume_control,
-            self.background_ambience_enabled_checkbox.isChecked(),
-        )
-
     def _upload_audio_file(self, category: str) -> None:
         """Imports one user-selected audio file through the shared sound manager."""
 
@@ -1756,6 +1741,9 @@ class NewGameTemplateManagerDialog(QDialog):
         *,
         template_path: Path,
         legacy_template_path: Path | None = None,
+        saved_character_library: SavedCharacterLibrary | None = None,
+        saved_species_dir: Path | None = None,
+        include_bundled: bool = False,
         sound_manager: SoundManagerProtocol | None = None,
         audio_defaults: dict[str, Any] | None = None,
         voice_options: dict[str, str] | None = None,
@@ -1768,6 +1756,8 @@ class NewGameTemplateManagerDialog(QDialog):
 
         self.template_path = template_path
         self.legacy_template_path = legacy_template_path
+        self.saved_character_library = saved_character_library
+        self.include_bundled = include_bundled
         self.sound_manager = sound_manager
         self.tts_enabled = bool(tts_enabled)
         self.audio_defaults = normalize_tts_audio_fields(
@@ -1781,7 +1771,9 @@ class NewGameTemplateManagerDialog(QDialog):
         self.custom_voice_storage_path = custom_voice_storage_path
         self.templates: list[NewGameTemplate] = []
         self.active_template_name: str | None = None
+        self.active_template_bundled = False
         self.active_setup: dict[str, Any] = {}
+        self._linked_character = None
         self._loading_template_setup = False
         self._magic_traditions_original: list[dict[str, Any]] = []
         self._magic_tradition_original_text = ""
@@ -1807,6 +1799,7 @@ class NewGameTemplateManagerDialog(QDialog):
         self._template_save_button = save_button
         delete_button = QPushButton("Delete")
         delete_button.clicked.connect(self._delete_template)
+        self._template_delete_button = delete_button
 
         self.template_name_input = QLineEdit()
         self.template_name_input.setPlaceholderText("Template name")
@@ -1847,6 +1840,7 @@ class NewGameTemplateManagerDialog(QDialog):
         self.character_name_pronunciation_input.setPlaceholderText(
             "Optional: kah-tha-lah, or /kəˈθɑlə/ for exact IPA"
         )
+        self.character_measurements = CharacterMeasurements()
         self.appearance_input = QTextEdit()
         self.appearance_input.setPlaceholderText("Appearance, clothing, visible traits...")
         self.backstory_input = QTextEdit()
@@ -1856,11 +1850,11 @@ class NewGameTemplateManagerDialog(QDialog):
         self.character_capacity_input.setDecimals(2)
         self.character_capacity_input.setSuffix(" lb")
         self.character_capacity_input.setValue(50)
-        self.character_capacity_input.setToolTip("Base carrying capacity. Directly carried containers add their own capacity bonuses.")
+        self.character_capacity_input.setToolTip("Player carrying capacity. Cargo in equipped containers is tracked separately during play.")
         self.character_notes_input = QTextEdit()
         self.character_notes_input.setPlaceholderText("Other player-character notes...")
 
-        self.skill_inputs: list[tuple[int, QLineEdit, QLineEdit]] = []
+        self.skill_inputs: list[tuple[int, QLineEdit, QPlainTextEdit]] = []
         self.skill_tables: dict[int, _AppTableWidget] = {}
         self.skill_table_controls: dict[int, QWidget] = {}
         self._starting_location_row_id_counter = 0
@@ -2136,7 +2130,9 @@ class NewGameTemplateManagerDialog(QDialog):
         self._template_editor_tabs = tabs
         tabs.addTab(_scrollable_widget(self._build_overview_tab()), "Overview")
         tabs.addTab(_scrollable_widget(self._build_character_tab()), "Character")
-        tabs.addTab(_scrollable_widget(self._build_skills_tab()), "Stats")
+        self.world_species_editor = WorldSpeciesEditor(tabs, saved_species_dir=saved_species_dir)
+        tabs.addTab(self.world_species_editor, "World Species")
+        tabs.addTab(self._build_skills_tab(), "Stats")
         tabs.addTab(_scrollable_widget(self._build_starting_task_tab()), "Starting Quest")
         tabs.addTab(_scrollable_widget(self._build_locations_tab()), "Locations")
         tabs.addTab(_scrollable_widget(self._build_npcs_tab()), "NPCs")
@@ -2169,7 +2165,6 @@ class NewGameTemplateManagerDialog(QDialog):
         self.setLayout(main_layout)
 
         self._refresh_templates()
-        self._prime_template_table_capacity()
 
         if self.template_list.count() == 0:
             self._new_template()
@@ -2197,22 +2192,90 @@ class NewGameTemplateManagerDialog(QDialog):
     def _build_character_tab(self) -> QWidget:
         """Builds the player-character template tab."""
 
-        form = QFormLayout()
+        tab = QWidget()
+        form = QFormLayout(tab)
+        self.load_saved_character_button = QPushButton("Load Saved Character…")
+        self.load_saved_character_button.clicked.connect(self._choose_template_character)
+        self.unlink_saved_character_button = QPushButton("Use Manual Character")
+        self.unlink_saved_character_button.clicked.connect(self._unlink_template_character)
+        self.template_character_source = QLabel()
+        self.template_character_source.setTextFormat(Qt.TextFormat.PlainText)
+        self.template_character_source.setWordWrap(True)
+        form.addRow("Character Source:", _button_row(self.load_saved_character_button, self.unlink_saved_character_button))
+        form.addRow("", self.template_character_source)
         form.addRow("Character Name:", self.character_name_input)
         form.addRow("Name Pronunciation:", self.character_name_pronunciation_input)
+        self.character_measurements.add_rows(form)
         form.addRow("Appearance:", self.appearance_input)
         form.addRow("Backstory:", self.backstory_input)
         form.addRow("Base carrying capacity:", self.character_capacity_input)
         form.addRow("Notes:", self.character_notes_input)
 
-        tab = QWidget()
-        tab.setLayout(form)
         return tab
 
-    def _build_skills_tab(self) -> QWidget:
-        """Builds the starting skills template tab."""
+    def _load_template_character_fields(self, setup: dict[str, Any]) -> None:
+        raw_profile = setup.get("character")
+        profile = raw_profile if isinstance(raw_profile, dict) else {}
+        name, character_id = template_character_reference(setup)
+        linked = bool(name or character_id)
+        self._linked_character = None
+        source = "Manual character"
+        if linked:
+            try:
+                self._linked_character = resolve_template_character(
+                    setup, self.saved_character_library, bundled_only=self.active_template_bundled,
+                )
+                profile = self._linked_character.profile
+                source = f"Using {self._linked_character.display_name} from Saved Characters."
+            except (OSError, ValueError) as error:
+                source = str(error)
+        self.template_character_source.setText(source)
+        self.load_saved_character_button.setEnabled(self.saved_character_library is not None and not self.active_template_bundled)
+        self.unlink_saved_character_button.setEnabled(linked and not self.active_template_bundled)
+        for field, widget, setter in (
+            ("name", self.character_name_input, self.character_name_input.setText),
+            ("name_pronunciation", self.character_name_pronunciation_input, self.character_name_pronunciation_input.setText),
+            ("appearance", self.appearance_input, self.appearance_input.setPlainText),
+            ("backstory", self.backstory_input, self.backstory_input.setPlainText),
+            ("notes", self.character_notes_input, self.character_notes_input.setPlainText),
+        ):
+            widget.setReadOnly(linked)
+            setter(str(profile.get(field, "") or ""))
+        self.character_measurements.set_profile(profile)
+        self.character_measurements.height.setEnabled(not linked)
+        self.character_measurements.weight.setEnabled(not linked)
 
-        layout = QVBoxLayout()
+    def _choose_template_character(self) -> None:
+        if self.saved_character_library is None or self.active_template_bundled:
+            return
+        dialog = SavedCharactersDialog(self.saved_character_library, self, choose=True)
+        dialog.exec()
+        character = dialog.selected_character
+        dialog.deleteLater()
+        if character is None:
+            return
+        self.active_setup["saved_character"] = character.display_name
+        self.active_setup["saved_character_id"] = character.id
+        self._load_template_character_fields(self.active_setup)
+
+    def _unlink_template_character(self) -> None:
+        if self.active_template_bundled:
+            return
+        if self._linked_character is not None:
+            self.active_setup = setup_with_template_character(self.active_setup, self._linked_character)
+        else:
+            self.active_setup.pop("saved_character", None)
+            self.active_setup.pop("saved_character_id", None)
+        self._load_template_character_fields(self.active_setup)
+
+    def _build_skills_tab(self) -> QTabWidget:
+        """Give attributes and each skill level their own view."""
+
+        tabs = QTabWidget()
+        tabs.setUsesScrollButtons(True)
+        self.template_stats_tabs = tabs
+        attributes_page = QWidget()
+        layout = QVBoxLayout(attributes_page)
         self.skill_preset_combo = _NoWheelComboBox()
         for label, key in (("Professional Adventurer", "professional"), ("Experienced Adventurer", "experienced"), ("Average Adventurer", "average"), ("Beginner Adventurer", "beginner"), ("Blank Slate / Hardcore Mode", "blank"), ("Custom", "custom")):
             self.skill_preset_combo.addItem(label, key)
@@ -2237,30 +2300,37 @@ class NewGameTemplateManagerDialog(QDialog):
             control.valueChanged.connect(self._refresh_template_stats)
         self.rank_baseline_combo.currentIndexChanged.connect(self._refresh_template_stats)
         self.skill_preset_combo.currentIndexChanged.connect(self._refresh_template_stats)
+        layout.addStretch()
+        tabs.addTab(_scrollable_widget(attributes_page), "Attributes")
 
-        for level in range(5, 0, -1):
-            group = QGroupBox(f"Level {level}")
-            group_layout = QVBoxLayout()
+        self.skill_empty_labels: dict[int, QLabel] = {}
+        for level in range(1, 6):
+            page = QWidget(tabs)
+            page_layout = QVBoxLayout(page)
             table = _AppTableWidget(0, 3)
             table.setHorizontalHeaderLabels(["Remove", "Skill", "Description for AI"])
-            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-            table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+            header = table.horizontalHeader()
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+            header.resizeSection(1, 170)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+            rows = table.verticalHeader()
+            rows.setDefaultSectionSize(3 * table.fontMetrics().lineSpacing() + 16)
+            table.setAccessibleName(f"Level {level} Skills")
             self.skill_tables[level] = table
             add_button = QPushButton("Add Skill")
             add_button.clicked.connect(lambda _checked=False, skill_level=level: self._add_template_skill_row(skill_level))
             controls = _button_row(add_button)
             self.skill_table_controls[level] = controls
-            group_layout.addWidget(table)
-            group_layout.addWidget(controls)
-            group.setLayout(group_layout)
-            layout.addWidget(group)
+            empty_label = QLabel("This profile has no skill slots at this level.")
+            empty_label.setWordWrap(True)
+            self.skill_empty_labels[level] = empty_label
+            page_layout.addWidget(empty_label)
+            page_layout.addWidget(table, 1)
+            page_layout.addWidget(controls)
+            tabs.addTab(page, f"Level {level} Skills")
         self.skill_preset_combo.currentIndexChanged.connect(self._apply_template_skill_preset)
-        self._apply_template_skill_preset()
-        layout.addStretch()
-        tab = QWidget()
-        tab.setLayout(layout)
-        return tab
+        return tabs
 
     def _refresh_template_stats(self, _index=None) -> None:
         if not hasattr(self, "template_stats_summary"):
@@ -2636,6 +2706,7 @@ class NewGameTemplateManagerDialog(QDialog):
             self.template_path,
             legacy_template_path=self.legacy_template_path,
             normalize_setups=False,
+            include_bundled=self.include_bundled,
         )
         selected_key = str(selected_name or "").strip().casefold()
         selected_row = -1
@@ -2644,7 +2715,7 @@ class NewGameTemplateManagerDialog(QDialog):
         self.template_list.clear()
 
         for index, template in enumerate(self.templates):
-            self.template_list.addItem(template.name)
+            self.template_list.addItem(f"{template.name}  ·  Bundled" if template.bundled else template.name)
             if not template.compatible:
                 self.template_list.item(index).setToolTip("Older rules: incompatible with Stats; kept for reference.")
 
@@ -2660,7 +2731,8 @@ class NewGameTemplateManagerDialog(QDialog):
         """Starts a blank reusable template."""
 
         self.active_template_name = None
-        self.active_setup = {}
+        self.active_template_bundled = False
+        self.active_setup = {"rules_version": RULES_VERSION}
         self._set_template_editable(True)
         self.template_list.setCurrentRow(-1)
         self.template_list.clearSelection()
@@ -2680,7 +2752,10 @@ class NewGameTemplateManagerDialog(QDialog):
         while candidate.casefold() in existing:
             candidate = f"{source_name} Copy {suffix}"
             suffix += 1
-        if not save_new_game_template(self.template_path, setup, template_name=candidate, normalize_setup=False):
+        if not save_new_game_template(
+            self.template_path, setup, template_name=candidate, normalize_setup=False,
+            legacy_template_path=self.legacy_template_path,
+        ):
             QMessageBox.warning(self, "Template Not Duplicated", "Could not duplicate the template.")
             return
         self.active_template_name = candidate
@@ -2734,6 +2809,7 @@ class NewGameTemplateManagerDialog(QDialog):
             return
 
         template = self.templates[row]
+        self.active_template_bundled = template.bundled
         if not template.compatible:
             self._load_setup_into_editor(template.name, {})
             self.active_template_name = template.name
@@ -2748,9 +2824,15 @@ class NewGameTemplateManagerDialog(QDialog):
     def _set_template_editable(self, editable: bool) -> None:
         """Keeps older templates selectable for deletion without allowing conversion."""
         self._template_editor_tabs.setEnabled(editable)
-        self._template_save_button.setEnabled(editable)
+        self._template_save_button.setEnabled(editable and not self.active_template_bundled)
         self._template_duplicate_button.setEnabled(editable)
-        self._template_compatibility_label.setVisible(not editable)
+        self._template_delete_button.setEnabled(not self.active_template_bundled)
+        self._template_compatibility_label.setText(
+            "Bundled template. Use Duplicate to save an editable copy."
+            if self.active_template_bundled else
+            "This older template is incompatible with Stats. You can delete it, or use New to create a Stats template."
+        )
+        self._template_compatibility_label.setVisible(not editable or self.active_template_bundled)
 
     @staticmethod
     def _resize_template_table(
@@ -2766,120 +2848,13 @@ class NewGameTemplateManagerDialog(QDialog):
         for row in range(table.rowCount()):
             table.setRowHidden(row, row >= desired_rows)
 
-    def _prime_template_table_capacity(self) -> None:
-        """Allocates the largest required row pools once before selection begins."""
-
-        maximums = {
-            "locations": 0,
-            "npcs": 0,
-            "items": 0,
-            "weapons": 0,
-            "armor": 0,
-            "item_suggestions": 0,
-            "weapon_suggestions": 0,
-            "armor_suggestions": 0,
-            "currencies": 0,
-            "economy": 0,
-        }
-        skill_maximums = {level: 0 for level in range(1, 6)}
-        for template in self.templates:
-            setup = template.setup
-            maximums["locations"] = max(
-                maximums["locations"],
-                len(self._starting_locations_for_editor(setup.get("starting_locations", []))),
-            )
-            maximums["npcs"] = max(
-                maximums["npcs"],
-                len(self._starting_npcs_for_editor(setup.get("starting_npcs", []))),
-            )
-            item_counts = {key: 0 for key in (
-                "items", "weapons", "armor", "item_suggestions",
-                "weapon_suggestions", "armor_suggestions",
-            )}
-            for item in self._starter_items_for_editor(setup.get("starter_items", [])):
-                kind = _starter_item_kind(item)
-                if item.get("requires_ai_invention") and item.get("item_request"):
-                    key = {
-                        "Weapon": "weapon_suggestions",
-                        "Armor": "armor_suggestions",
-                    }.get(kind, "item_suggestions")
-                else:
-                    key = {"Weapon": "weapons", "Armor": "armor"}.get(
-                        kind, "items"
-                    )
-                item_counts[key] += 1
-            for key, count in item_counts.items():
-                maximums[key] = max(maximums[key], count)
-            maximums["currencies"] = max(
-                maximums["currencies"],
-                len(self._currency_denominations_for_editor(
-                    setup.get("currency_denominations", [])
-                )),
-            )
-            maximums["economy"] = max(
-                maximums["economy"],
-                len(normalize_economy_examples(setup.get("economy_examples", []))),
-            )
-            preset = str(setup.get("skill_preset", "professional") or "professional")
-            plan = list(SKILL_PRESET_LEVEL_PLANS.get(preset, []))
-            if preset == "custom" and isinstance(setup.get("skill_level_plan"), list):
-                plan = [
-                    min(5, max(1, _safe_int(raw_level, 1)))
-                    for raw_level in setup["skill_level_plan"]
-                ]
-            skill_counts = {level: plan.count(level) for level in range(1, 6)}
-            raw_skills = setup.get("skills", [])
-            if isinstance(raw_skills, list):
-                explicit_counts = {level: 0 for level in range(1, 6)}
-                for skill in raw_skills:
-                    if isinstance(skill, dict):
-                        level = min(5, max(1, _safe_int(skill.get("level"), 1)))
-                        explicit_counts[level] += 1
-                for level in range(1, 6):
-                    skill_counts[level] = max(
-                        skill_counts[level], explicit_counts[level]
-                    )
-            for level, count in skill_counts.items():
-                skill_maximums[level] = max(skill_maximums[level], count)
-
-        self._loading_template_setup = True
-        try:
-            self._resize_template_table(
-                self.starting_locations_table,
-                maximums["locations"],
-                lambda: self._append_starting_location_row({}),
-            )
-            self._resize_template_table(
-                self.starting_npcs_table,
-                maximums["npcs"],
-                lambda: self._append_starting_npc_row({}),
-            )
-            for level, maximum in skill_maximums.items():
-                self._resize_template_table(
-                    self.skill_tables[level],
-                    maximum,
-                    lambda skill_level=level: self._add_template_skill_row(skill_level),
-                )
-            for table, maximum, append_row in (
-                (self.starter_items_table, maximums["items"], lambda: self._append_starter_item_row({})),
-                (self.starter_weapons_table, maximums["weapons"], lambda: self._append_starter_weapon_row({})),
-                (self.starter_armor_table, maximums["armor"], lambda: self._append_starter_armor_row({})),
-                (self.starter_item_suggestions_table, maximums["item_suggestions"], lambda: _append_starter_suggestion_table_row(self.starter_item_suggestions_table, "Item")),
-                (self.starter_weapon_suggestions_table, maximums["weapon_suggestions"], lambda: _append_starter_suggestion_table_row(self.starter_weapon_suggestions_table, "Weapon")),
-                (self.starter_armor_suggestions_table, maximums["armor_suggestions"], lambda: _append_starter_suggestion_table_row(self.starter_armor_suggestions_table, "Armor")),
-                (self.currency_table, maximums["currencies"], lambda: self._append_currency_row({})),
-                (self.economy_examples_table, maximums["economy"], lambda: self._append_economy_example_row({})),
-            ):
-                self._resize_template_table(table, maximum, append_row)
-        finally:
-            self._loading_template_setup = False
-
     def _load_setup_into_editor(self, template_name: str, setup: dict[str, Any]) -> None:
         """Populates editor controls from a possibly partial template setup."""
 
         self._loading_template_setup = True
         self.setUpdatesEnabled(False)
         try:
+            self.world_species_editor.set_species(setup.get("world_species"))
             character = (
                 setup.get("character", {})
                 if isinstance(setup.get("character"), dict)
@@ -2952,17 +2927,7 @@ class NewGameTemplateManagerDialog(QDialog):
             self._sync_template_no_starting_npcs_controls()
 
             self.character_capacity_input.setValue(float(character.get("carrying_capacity_lb", 50)))
-            self.character_name_input.setText(str(character.get("name", "") or ""))
-            self.character_name_pronunciation_input.setText(
-                str(character.get("name_pronunciation", "") or "")
-            )
-            self.appearance_input.setPlainText(
-                str(character.get("appearance", "") or "")
-            )
-            self.backstory_input.setPlainText(str(character.get("backstory", "") or ""))
-            self.character_notes_input.setPlainText(
-                str(character.get("notes", "") or "")
-            )
+            self._load_template_character_fields(setup)
 
             preset_index = self.skill_preset_combo.findData(
                 setup.get("skill_preset", "professional")
@@ -3149,7 +3114,7 @@ class NewGameTemplateManagerDialog(QDialog):
 
     def _save_template(self) -> None:
         """Saves the current editor contents as a reusable template."""
-        if not self._template_editor_tabs.isEnabled():
+        if not self._template_editor_tabs.isEnabled() or self.active_template_bundled:
             return
 
         template_name = self.template_name_input.text().strip()
@@ -3164,13 +3129,14 @@ class NewGameTemplateManagerDialog(QDialog):
             self.active_template_name
             and self.active_template_name.casefold() != template_name.casefold()
         ):
-            delete_new_game_template(self.template_path, self.active_template_name)
+            delete_new_game_template(self.template_path, self.active_template_name, legacy_template_path=self.legacy_template_path)
 
         if not save_new_game_template(
             self.template_path,
             setup,
             template_name=template_name,
             normalize_setup=False,
+            legacy_template_path=self.legacy_template_path,
         ):
             QMessageBox.warning(self, "Template Not Saved", "Could not save the template.")
             return
@@ -3182,6 +3148,8 @@ class NewGameTemplateManagerDialog(QDialog):
     def _delete_template(self) -> None:
         """Deletes the selected reusable template."""
 
+        if self.active_template_bundled:
+            return
         row = self.template_list.currentRow()
         template_name = (
             self.templates[row].name if 0 <= row < len(self.templates)
@@ -3220,6 +3188,7 @@ class NewGameTemplateManagerDialog(QDialog):
         setup["title"] = self.template_name_input.text().strip()
         setup["specified_genre"] = self.genre_input.text().strip()
         setup["game_style"] = self.game_style_input.toPlainText().strip()
+        setup["world_species"] = self.world_species_editor.species()
         selected_start_location = self._selected_starting_location_for_setup()
         setup["starting_locations"] = self._starting_locations_from_table()
         setup["starting_npcs"] = self._starting_npcs_from_table()
@@ -3249,11 +3218,18 @@ class NewGameTemplateManagerDialog(QDialog):
             **(setup.get("character", {}) if isinstance(setup.get("character"), dict) else {}),
             "name": self.character_name_input.text().strip(),
             "name_pronunciation": self.character_name_pronunciation_input.text().strip(),
+            **self.character_measurements.profile(),
             "appearance": self.appearance_input.toPlainText().strip(),
             "backstory": self.backstory_input.toPlainText().strip(),
             "notes": self.character_notes_input.toPlainText().strip(),
             "carrying_capacity_lb": self.character_capacity_input.value(),
         }
+        if any(template_character_reference(setup)):
+            for field in CHARACTER_IDENTITY_FIELDS:
+                setup["character"].pop(field, None)
+            if self._linked_character is not None:
+                setup["saved_character"] = self._linked_character.display_name
+                setup["saved_character_id"] = self._linked_character.id
         setup["skills"] = [
             skill for level in range(5, 0, -1)
             for skill in self._template_skills_from_table(level)
@@ -3409,8 +3385,12 @@ class NewGameTemplateManagerDialog(QDialog):
             name_column=1,
         )
         table.setCellWidget(row, 1, QLineEdit(name))
-        table.setCellWidget(row, 2, QLineEdit(description))
-        self._sync_template_skill_inputs()
+        description_input = QPlainTextEdit(description)
+        configure_wrapped_text(description_input)
+        description_input.setTabChangesFocus(True)
+        table.setCellWidget(row, 2, description_input)
+        if not self._loading_template_setup:
+            self._sync_template_skill_inputs()
 
     def _remove_template_skill_row(
         self,
@@ -3425,15 +3405,19 @@ class NewGameTemplateManagerDialog(QDialog):
 
     def _sync_template_skill_inputs(self) -> None:
         self.skill_inputs = []
+        custom = self.skill_preset_combo.currentData() == "custom"
         for level in range(5, 0, -1):
             table = self.skill_tables[level]
+            has_slots = False
             for row in range(table.rowCount()):
                 if table.isRowHidden(row):
                     continue
+                has_slots = True
                 name = table.cellWidget(row, 1)
                 description = table.cellWidget(row, 2)
-                if isinstance(name, QLineEdit) and isinstance(description, QLineEdit):
+                if isinstance(name, QLineEdit) and isinstance(description, QPlainTextEdit):
                     self.skill_inputs.append((level, name, description))
+            self.skill_empty_labels[level].setVisible(not custom and not has_slots)
 
     def _apply_template_skill_preset(self, _index: int = -1) -> None:
         preset = str(self.skill_preset_combo.currentData() or "professional")
@@ -3451,11 +3435,8 @@ class NewGameTemplateManagerDialog(QDialog):
                 description = table.cellWidget(row, 2)
                 if isinstance(name, QLineEdit):
                     name.clear()
-                if isinstance(description, QLineEdit):
+                if isinstance(description, QPlainTextEdit):
                     description.clear()
-            parent_widget = table.parentWidget()
-            if parent_widget is not None:
-                parent_widget.setVisible(custom or count > 0)
             self.skill_table_controls[level].setVisible(custom)
         self._sync_template_skill_inputs()
 
@@ -3466,7 +3447,7 @@ class NewGameTemplateManagerDialog(QDialog):
                 description = table.cellWidget(row, 2)
                 if isinstance(name, QLineEdit):
                     name.clear()
-                if isinstance(description, QLineEdit):
+                if isinstance(description, QPlainTextEdit):
                     description.clear()
 
         for skill in skills:
@@ -3487,23 +3468,29 @@ class NewGameTemplateManagerDialog(QDialog):
                 description = table.cellWidget(row, 2)
                 if (
                     isinstance(name, QLineEdit)
-                    and isinstance(description, QLineEdit)
+                    and isinstance(description, QPlainTextEdit)
                     and not name.text().strip()
-                    and not description.text().strip()
+                    and not description.toPlainText().strip()
                 ):
                     target_row = row
                     break
 
             if target_row is None:
-                self._add_template_skill_row(level)
-                target_row = table.rowCount() - 1
+                target_row = next(
+                    (row for row in range(table.rowCount()) if table.isRowHidden(row)),
+                    table.rowCount(),
+                )
+                if target_row == table.rowCount():
+                    self._add_template_skill_row(level)
+                else:
+                    table.setRowHidden(target_row, False)
 
             name = table.cellWidget(target_row, 1)
             description = table.cellWidget(target_row, 2)
             if isinstance(name, QLineEdit):
                 name.setText(str(skill.get("name", "") or ""))
-            if isinstance(description, QLineEdit):
-                description.setText(str(skill.get("description", "") or ""))
+            if isinstance(description, QPlainTextEdit):
+                description.setPlainText(str(skill.get("description", "") or ""))
         self._sync_template_skill_inputs()
 
     def _template_skills_from_table(self, level: int) -> list[dict[str, Any]]:
@@ -3514,9 +3501,11 @@ class NewGameTemplateManagerDialog(QDialog):
                 continue
             name = table.cellWidget(row, 1)
             description = table.cellWidget(row, 2)
-            if isinstance(name, QLineEdit) and isinstance(description, QLineEdit):
-                if name.text().strip() or description.text().strip():
-                    skills.append({"name": name.text().strip(), "description": description.text().strip(), "level": level})
+            if isinstance(name, QLineEdit) and isinstance(description, QPlainTextEdit):
+                skill_name = name.text().strip()
+                skill_description = description.toPlainText().strip()
+                if skill_name or skill_description:
+                    skills.append({"name": skill_name, "description": skill_description, "level": level})
         return skills
 
     def _sync_template_starting_task_controls(self) -> None:
@@ -4787,7 +4776,7 @@ class InventoryItemDetailsDialog(QDialog):
         quantity = max(0, _safe_int(item.get("quantity", 0), 0))
         quantity_unit = str(item.get("quantity_unit", "each") or "each")
         name = _inventory_item_display_name(
-            item.get("name", "Unnamed Item"),
+            inventory_item_base_name(item),
             quantity,
             quantity_unit,
         )
@@ -4815,6 +4804,7 @@ class InventoryItemDetailsDialog(QDialog):
         self.setWindowTitle(title.text())
         summary = QFormLayout()
         item_metadata = item.get("metadata") or {}
+        equippable = any(item_is_valid_for_slot(item, slot) for slot in EQUIPMENT_SLOTS)
         weight = item_metadata.get("weight_lb")
         summary.addRow("Weight:", _selectable_label("Unspecified" if weight is None else f"{weight:g} lb per {quantity_unit}; {weight * quantity:g} lb total (empty weight for containers)"))
         if isinstance(item_metadata.get("container"), dict):
@@ -4825,10 +4815,10 @@ class InventoryItemDetailsDialog(QDialog):
                 storage = item.get("storage_location", "actively_carried")
                 location = "Traveling with you" if storage == "actively_carried" else _inventory_location_label(storage)
                 summary.addRow("Location:", _selectable_label(location))
-            elif capacity is not None:
-                summary.addRow("Carried bonus:", _selectable_label(f"+{capacity:g} lb while directly carried or worn"))
+            elif equippable:
+                summary.addRow("Carry weight:", _selectable_label("Equipping this container excludes its cargo from carry weight."))
 
-        if any(item_is_valid_for_slot(item, slot) for slot in EQUIPMENT_SLOTS):
+        if equippable:
             summary.addRow(
                 "Equipped:",
                 _selectable_label("Yes" if item.get("equipped") else "No"),

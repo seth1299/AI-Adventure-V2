@@ -1,11 +1,14 @@
 """Viewport bounds for input text and rendered Story messages."""
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QPlainTextEdit, QTextEdit
 
+from ai_adventure.persistence.save_repository import SaveRepository
 from ai_adventure.ui.widgets.inputs import install_plain_text_paste
 from ai_adventure.ui.primitives import _set_markdown_text
 from tests.qt_test_case import QtTestCase
@@ -59,20 +62,31 @@ class TextWrappingTests(QtTestCase):
     def test_story_markdown_code_blocks_wrap_without_changing_message_text(self):
         from ai_adventure.ui.screens.story import StoryScreen
 
-        screen = StoryScreen()
-        text = 'X' * 400
-        for role in ("player", "story"):
-            with self.subTest(role=role):
-                bubble = screen._conversation_bubble(role, "live_game", '```json\n' + text + '\n```')
-                bubble.resize(300, 100)
-                bubble.show()
-                editor = bubble.findChild(QTextEdit)
-                self.assert_wrapped(editor)
-                self.assertIn(text, editor.toPlainText())
-                _set_markdown_text(editor, '```json\n' + 'Y' * 500 + '\n```', preserve_blank_lines=True)
-                self.assert_wrapped(editor)
-                bubble.close()
-        screen.close()
+        messages = {"player": "X" * 400, "story": "Z" * 400}
+        with TemporaryDirectory() as directory:
+            repository = SaveRepository.create_new_save(Path(directory), "Wrapping Test")
+            for role, text in messages.items():
+                repository.append_history(role, f"```json\n{text}\n```")
+
+            screen = StoryScreen()
+            screen.set_repository(repository)
+            screen.resize(600, 500)
+            screen.show()
+            self.app.processEvents()
+
+            editors = screen.conversation_contents.findChildren(QTextEdit)
+            self.assertEqual(len(editors), len(messages))
+            for (role, text), editor in zip(messages.items(), editors):
+                with self.subTest(role=role):
+                    self.assertTrue(editor.isVisible())
+                    self.assert_wrapped(editor)
+                    self.assertEqual(editor.toPlainText(), text)
+
+                    replacement = "Y" * 500
+                    _set_markdown_text(editor, f"```json\n{replacement}\n```", preserve_blank_lines=True)
+                    self.assert_wrapped(editor)
+                    self.assertEqual(editor.toPlainText(), replacement)
+            screen.close()
 
 
 if __name__ == "__main__":

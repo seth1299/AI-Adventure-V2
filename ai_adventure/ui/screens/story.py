@@ -25,8 +25,10 @@ class StoryScreen(RepositoryBackedWidget):
     _narration_complete = Signal(int)
     opening_retry_requested = Signal()
     HISTORY_PAGE_SIZE = 50
-    CONVERSATION_KINDS = ("player", "player_oog", "story", "story_oog")
+    CONVERSATION_TURN_KINDS = ("player", "player_oog", "story", "story_oog")
+    CONVERSATION_KINDS = (*CONVERSATION_TURN_KINDS, "crafting_update")
     LOCATION_IMAGE_PINNED_SETTING = "ui.location_image_pinned"
+    LOCATION_IMAGE_MODE_SETTING = "ui.location_image_mode"
 
     def __init__(
         self,
@@ -80,7 +82,7 @@ class StoryScreen(RepositoryBackedWidget):
         self.time_value = QLabel(UNRESOLVED_STATUS_TEXT)
         self.weather_value = QLabel(UNRESOLVED_STATUS_TEXT)
         self.location_image_panel = LocationImagePanel(self)
-        self.location_image_panel.pinned_changed.connect(self._save_location_image_mode)
+        self.location_image_panel.mode_changed.connect(self._save_location_image_mode)
         self.location_image_label = self.location_image_panel.image_label
 
         status_row = QHBoxLayout()
@@ -215,17 +217,20 @@ class StoryScreen(RepositoryBackedWidget):
         self.queue_button.setText("Queue")
         self.action_combo.setCurrentIndex(self.action_combo.findData("do"))
         self.location_image_panel.set_image_identity(None)
-        self.location_image_panel.set_pinned(
-            repository is not None
-            and repository.get_setting(self.LOCATION_IMAGE_PINNED_SETTING, False) is True
-        )
+        image_mode = "auto"
+        if repository is not None:
+            legacy_pinned = repository.get_setting(self.LOCATION_IMAGE_PINNED_SETTING, False) is True
+            image_mode = repository.get_setting(
+                self.LOCATION_IMAGE_MODE_SETTING, "pinned" if legacy_pinned else "auto"
+            )
+        self.location_image_panel.set_mode(image_mode)
         super().set_repository(repository)
 
-    def _save_location_image_mode(self, pinned: bool) -> None:
+    def _save_location_image_mode(self, mode: str) -> None:
         """Remember the reader's image-panel preference for this adventure."""
         repository = self.repository()
         if repository is not None:
-            repository.set_setting(self.LOCATION_IMAGE_PINNED_SETTING, pinned)
+            repository.set_setting(self.LOCATION_IMAGE_MODE_SETTING, mode)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         """Recomputes the final-message reading buffer after a window resize."""
@@ -321,7 +326,14 @@ class StoryScreen(RepositoryBackedWidget):
             kind = str(entry.get("kind", "misc")).casefold()
             content = str(entry.get("content", ""))
 
-            if kind in {"player", "player_oog"}:
+            if kind == "crafting_update":
+                if not entry.get("hidden"):
+                    conversation_entries.append((
+                        "crafting", "live_game", content, _safe_int(entry.get("id"), -1),
+                        str(entry.get("message_id", "") or ""), None, "Crafting", content, [], [],
+                        str(entry.get("game_time", "") or ""),
+                    ))
+            elif kind in {"player", "player_oog"}:
                 if bool(entry.get("hidden", False)):
                     continue
                 conversation_entries.append(
@@ -930,7 +942,7 @@ class StoryScreen(RepositoryBackedWidget):
                     if kind in {"player_oog", "story_oog"}
                     else "Live Game"
                 )
-                speaker = "You" if is_player else "AI Game Master"
+                speaker = "Crafting" if kind == "crafting_update" else ("You" if is_player else "AI Game Master")
                 item = QListWidgetItem(
                     f"{speaker}  |  {mode_label}\n{entry.get('content', '')}"
                 )
@@ -1279,7 +1291,7 @@ class StoryScreen(RepositoryBackedWidget):
                 item.widget().deleteLater()
         self.suggested_action_buttons = []
         repository = self.repository()
-        latest = repository.list_history(limit=1, kinds=self.CONVERSATION_KINDS) if repository else []
+        latest = repository.list_history(limit=1, kinds=self.CONVERSATION_TURN_KINDS) if repository else []
         entry = latest[0] if latest else {}
         actions = entry.get("suggested_actions", []) if entry.get("kind") == "story" and not entry.get("hidden") else []
         visible = (
@@ -1305,7 +1317,7 @@ class StoryScreen(RepositoryBackedWidget):
         repository = self.repository()
         if repository is None or self._waiting_for_gm or self._revealing_story_id is not None or self._conversation_mode() != "live_game":
             return
-        latest = repository.list_history(limit=1, kinds=self.CONVERSATION_KINDS)
+        latest = repository.list_history(limit=1, kinds=self.CONVERSATION_TURN_KINDS)
         if not latest or latest[0]["id"] != entry_id or latest[0].get("hidden"):
             return
         if not any(action["prompt"] == prompt for action in latest[0].get("suggested_actions", [])):

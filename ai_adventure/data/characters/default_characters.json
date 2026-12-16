@@ -1,0 +1,56 @@
+{
+  "characters": [
+    {
+      "library_name": "Mara Vale (Investigator)",
+      "character": {
+        "name": "Mara Vale",
+        "name_pronunciation": "MAH-rah VAYL",
+        "pronouns": "She/Her",
+        "species": "Human",
+        "age": 35,
+        "appearance": "A short-haired woman in a rain-dark coat with a habit of watching people's hands.",
+        "backstory": "A former court clerk who became a private investigator after tracing a forged deed to her own office.",
+        "notes": "She keeps a separate page in her notebook for statements she has yet to verify."
+      }
+    },
+    {
+      "library_name": "Oren Flint (Surveyor)",
+      "character": {
+        "name": "Oren Flint",
+        "name_pronunciation": "OR-en FLINT",
+        "pronouns": "He/Him",
+        "species": "Dwarf",
+        "age": 71,
+        "appearance": "A broad-shouldered dwarf with a plaited beard and a coat lined with map pockets.",
+        "backstory": "Oren surveyed roads and watercourses for mountain villages until one of his maps led to a bridge that nobody remembered building.",
+        "notes": "He memorizes the sound of each bridge he crosses."
+      }
+    },
+    {
+      "library_name": "Ren Ibarra (Salvage Pilot)",
+      "character": {
+        "name": "Ren Ibarra",
+        "name_pronunciation": "REN ee-BAH-rah",
+        "pronouns": "They/Them",
+        "species": "Human",
+        "age": 32,
+        "appearance": "A lean pilot in a patched flight jacket with a dull brass nameplate.",
+        "backstory": "Ren flew supply shuttles until their employer withdrew from the outer stations. They now recover stranded cargo and sometimes bring its owners home too.",
+        "notes": "Ren records a short voice log before attempting any unfamiliar docking procedure."
+      }
+    },
+    {
+      "library_name": "Tessa Bramble (Cook)",
+      "character": {
+        "name": "Tessa Bramble",
+        "name_pronunciation": "TESS-ah BRAM-buhl",
+        "pronouns": "She/Her",
+        "species": "Halfling",
+        "age": 34,
+        "appearance": "A freckled halfling with flour on her sleeves and a green scarf wound around her hair.",
+        "backstory": "Tessa learned to cook on a river barge and now travels between market towns collecting recipes and stories.",
+        "notes": "Before agreeing to a favor, she asks who will be sharing the meal."
+      }
+    }
+  ]
+}

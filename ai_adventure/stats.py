@@ -33,7 +33,7 @@ STATS_RULE = (
     "no initiative, turns, encounter engine, armor ratings, damage dice, or enemy stat blocks. "
     "Health changes require PlayerHealthChangedEvent with delta, reason and source_id. "
     "Max health is twice Constitution; zero health incapacitates without automatic death. "
-    "Base carrying capacity is five times Strength in pounds; carried bags add bonuses, vehicles remain separate. "
+    "Carrying capacity is five times Strength in pounds. Equipped containers exempt their cargo from player load, and vehicles have separate cargo limits. "
     "Player XP rewards distinct completed objectives/milestones once: minor 10, standard 25, major 50. "
     "Individual rolls never earn Player XP. Reuse persistent source IDs; do not relabel old achievements. "
     "Every 100 Player XP gains a level, capped at 20, banking a choice of +1 attribute or two skill advances. "

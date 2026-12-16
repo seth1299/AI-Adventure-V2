@@ -5,8 +5,11 @@ from __future__ import annotations
 from typing import Any, Iterable
 from copy import deepcopy
 import math
+import re
 
 DEFAULT_CARRYING_CAPACITY_LB = 50.0
+SPLIT_STACK_SUFFIX = " (split stack)"
+CARRIED_LOCATIONS = {"actively_carried", "actively carried", "on_person", "on person"}
 
 LOCATION_STORAGE_RULE = (
     "Every known location has location_scope: broad or specific. Broad covers continents, "
@@ -42,30 +45,40 @@ def is_vehicle(item: dict[str, Any]) -> bool:
 
 
 def inventory_load(items: Iterable[dict[str, Any]], base_capacity_lb: float = DEFAULT_CARRYING_CAPACITY_LB) -> dict[str, Any]:
-    """Count physical load irrespective of whether a container is open or known."""
+    """Count equipped cargo separately from the player's load and vehicle cargo."""
     rows = {str(item["id"]): item for item in items}
     children: dict[str, list[str]] = {}
     for key, item in rows.items():
         children.setdefault(str(metadata(item).get("container_id", "") or ""), []).append(key)
 
+    def own_weight(item: dict[str, Any]) -> float:
+        return pounds(metadata(item).get("weight_lb")) * max(0, int(item.get("quantity", 1)))
+
     def weight(key: str, seen: set[str]) -> float:
         if key in seen:
             return 0.0
-        item = rows[key]
-        return pounds(metadata(item).get("weight_lb")) * max(0, int(item.get("quantity", 1))) + sum(weight(child, seen | {key}) for child in children.get(key, []))
+        return own_weight(rows[key]) + sum(weight(child, seen | {key}) for child in children.get(key, []))
 
     pools = {}
-    load = bonus = 0.0
+    load = exempt = 0.0
     for key, item in rows.items():
+        carried = is_directly_carried(item) and not is_vehicle(item)
         if is_container(item):
             limit = metadata(item).get("carrying_capacity_lb")
-            pools[key] = {"name": item["name"], "vehicle": is_vehicle(item), "weight_lb": sum(weight(child, {key}) for child in children.get(key, [])), "capacity_lb": pounds(limit) if limit is not None else None}
-        if not metadata(item).get("container_id") and storage_location(item).casefold() in {"actively_carried", "actively carried", "on_person", "on person"} and not is_vehicle(item):
-            load += weight(key, set())
-            if is_container(item):
-                bonus += pounds(metadata(item).get("carrying_capacity_lb"))
+            cargo_weight = sum(weight(child, {key}) for child in children.get(key, []))
+            equipped = carried and item.get("equipped") is True and int(item.get("quantity", 1)) == 1
+            pools[key] = {"name": item["name"], "vehicle": is_vehicle(item), "weight_lb": cargo_weight,
+                          "capacity_lb": pounds(limit) if limit is not None else None, "equipped": equipped}
+            if carried:
+                load += own_weight(item)
+                if equipped:
+                    exempt += cargo_weight
+                else:
+                    load += cargo_weight
+        elif carried:
+            load += own_weight(item)
     base = pounds(base_capacity_lb, DEFAULT_CARRYING_CAPACITY_LB)
-    return {"weight_unit": "lb", "weight_lb": load, "base_capacity_lb": base, "container_bonus_lb": bonus, "capacity_lb": base + bonus, "remaining_lb": base + bonus - load, "cargo": pools,
+    return {"weight_unit": "lb", "weight_lb": load, "base_capacity_lb": base, "equipped_cargo_weight_lb": exempt, "capacity_lb": base, "remaining_lb": base - load, "cargo": pools,
             "unweighed_item_count": sum("weight_lb" not in metadata(item) for item in rows.values())}
 
 
@@ -85,16 +98,6 @@ def capacity_error(before: list[dict[str, Any]], after: list[dict[str, Any]], ba
     return ""
 
 
-def carry_priority(item: dict[str, Any], cargo: dict[str, Any]) -> float:
-    """Pick up capacity-providing vessels before heavier cargo in one transfer."""
-    if is_vehicle(item):
-        return 0.0
-    own_weight = pounds(metadata(item).get("weight_lb")) * int(item.get("quantity", 1))
-    contents_weight = cargo.get(str(item.get("id", "")), {}).get("weight_lb", 0.0)
-    bonus = pounds(metadata(item).get("carrying_capacity_lb")) if is_container(item) else 0.0
-    return bonus - own_weight - contents_weight
-
-
 INVENTORY_STORAGE_RULE = (
     LOCATION_STORAGE_RULE + " " +
     "Containers are physical items, including ordinary empty boxes and bags. "
@@ -112,16 +115,16 @@ INVENTORY_STORAGE_RULE = (
     "contents_known becomes true only after a permitted opening or deliberate storage "
     "in an already accessible container. Closing it preserves remembered contents."
     " Record realistic weight_lb in pounds per quantity unit, and carrying_capacity_lb "
-    "for Containers and Vehicles (0 for ordinary items). Player base capacity is five times Strength in pounds. All carried weight, including nested contents and "
-    "empty containers, counts. Only items actively carried by the player, including contents of carried "
-    "containers, count toward player carried weight. Items at a shop, home, workshop or other "
-    "specific Location and the contents of containers stored there contribute zero, even while "
-    "the player is at that site. Only directly carried/worn containers add their cargo "
-    "capacity to player capacity; nested containers do not add bonuses. Every container "
-    "also has its own cargo limit. Vehicle cargo and chassis never count against the "
+    "for Containers and Vehicles (0 for ordinary items). Player carrying capacity is five times Strength in pounds. "
+    "An equipped container's own weight counts toward player load, and its contents count only toward its cargo limit. "
+    "Loose carried containers and their contents count toward player load. Nested contents count toward every enclosing cargo limit. "
+    "Use equipment_slot Back for back-worn gear and Belt for tool belts or gear that clips to a belt. "
+    "Other portable containers occupy a hand slot when equipped. Equipment is managed in the Inventory tab. "
+    "Items at a specific Location and the contents of containers stored there contribute zero player load, even while "
+    "the player is at that site. Vehicle cargo and chassis never count against the "
     "player: actively_carried means the vehicle accompanies them; an exact Location "
     "means parked there. Vehicles cannot nest inside containers. Putting a container "
-    "down removes its weight, contents weight, and bonus while preserving contents. "
+    "down removes it from player load while preserving its contents. "
     "Do not exceed capacity or narrate a rejected transfer as successful. Unknown legacy "
     "weights are unweighed, not truly weightless; provide weights when establishing items."
 )
@@ -130,8 +133,9 @@ NEW_GAME_STORAGE_RULE = (
     "Set moveable/storable; fixed installations false. Storage: actively_carried, named "
     "container or exact specific Location. Containers: known empty/private; IDs only. "
     "weight_lb is realistic pounds per quantity unit, not stack. Player load sums "
-    "actively carried stacks and their nested contents; limit is "
-    "setup.character.carrying_capacity_lb plus directly carried bag bonuses. "
+    "actively carried stacks and their nested contents at character creation; limit is "
+    "setup.character.carrying_capacity_lb. Set equipment_slot to Back for back-worn gear "
+    "and Belt for tool belts or belt attachments. Equipped containers exempt their cargo during play. "
     "Vehicles have separate cargo limits. Shop/home/workshop items and stored container "
     "contents contribute ZERO player load, even at the current site. Honor storage intent "
     "in basic item_request prose over its default actively_carried field; use finalized "
@@ -147,12 +151,27 @@ def metadata(item: dict[str, Any]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def inventory_item_base_name(item: dict[str, Any]) -> str:
+    """Return the item name without a generated split-stack record suffix."""
+    name = str(item.get("name") or "")
+    original_name = metadata(item).get("manifest_name")
+    if original_name:
+        split_name = re.escape(f"{original_name}{SPLIT_STACK_SUFFIX}")
+        if re.fullmatch(rf"{split_name}(?: [0-9]+)?", name):
+            return str(original_name)
+    return name
+
+
 def is_container(item: dict[str, Any]) -> bool:
     return isinstance(metadata(item).get("container"), dict)
 
 
 def storage_location(item: dict[str, Any]) -> str:
     return str(item.get("storage_location", metadata(item).get("storage_location", "actively_carried")) or "actively_carried").strip()
+
+
+def is_directly_carried(item: dict[str, Any]) -> bool:
+    return not metadata(item).get("container_id") and storage_location(item).casefold() in CARRIED_LOCATIONS
 
 
 def inventory_access(items: Iterable[dict[str, Any]], current_location: str, locations: Iterable[dict[str, Any]] = ()) -> dict[str, dict[str, Any]]:
@@ -178,7 +197,7 @@ def inventory_access(items: Iterable[dict[str, Any]], current_location: str, loc
                       "access_reason": "" if available else (parent_access["access_reason"] or "The enclosing container is closed, locked, or trapped.")}
         else:
             location = storage_location(item)
-            carried = location.casefold() in {"actively_carried", "actively carried", "on_person", "on person"}
+            carried = is_directly_carried(item)
             available = carried or bool(storage_allowed and current_location.strip() and location.casefold() == current_location.strip().casefold())
             result = {"known": True, "available": available, "physical_location": current_location if carried else location,
                       "access_reason": "" if available else (
@@ -214,9 +233,8 @@ def move_error(item_id: str, destination: str, items: list[dict[str, Any]], curr
         return access[item_id]["access_reason"] or "Item is not currently accessible."
     if partial:
         source = str(metadata(item).get("container_id") or storage_location(item))
-        carried = {"actively_carried", "actively carried", "on_person", "on person"}
         if source.casefold() == destination.casefold() or (
-            source.casefold() in carried and destination.casefold() in carried
+            source.casefold() in CARRIED_LOCATIONS and destination.casefold() in CARRIED_LOCATIONS
         ):
             return "Choose a different destination for the split stack."
     parent = rows.get(destination)
@@ -265,6 +283,8 @@ def move_error(item_id: str, destination: str, items: list[dict[str, Any]], curr
     if parent is not None:
         moved["metadata"]["container_id"] = destination
     moved["storage_location"] = destination
+    if partial or not is_directly_carried(item):
+        moved["equipped"] = False
     return capacity_error(items, after, base_capacity_lb)
 
 
@@ -293,9 +313,8 @@ def plan_batch_move(item_ids: list[str], destination: str, items: list[dict[str,
             raise ValueError(f"{rows[item_id]['name']}: {error}")
         item = rows[item_id]
         parent = str(metadata(item).get("container_id", "") or "")
-        carried_aliases = {"actively_carried", "actively carried", "on_person", "on person"}
         same_storage = (storage_location(item).casefold() == destination.casefold()
-                        or storage_location(item).casefold() in carried_aliases and destination.casefold() in carried_aliases)
+                        or storage_location(item).casefold() in CARRIED_LOCATIONS and destination.casefold() in CARRIED_LOCATIONS)
         if parent == destination or (not parent and same_storage):
             continue
         roots.append(item_id)
@@ -310,6 +329,7 @@ def plan_batch_move(item_ids: list[str], destination: str, items: list[dict[str,
         storage = str(rows[destination]["name"]) if destination in rows else destination
         item["storage_location"] = storage
         item_metadata["storage_location"] = storage
+        item["equipped"] = False
     error = capacity_error(items, after, base_capacity_lb)
     if error:
         raise ValueError(error)

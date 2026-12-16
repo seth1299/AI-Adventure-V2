@@ -15,7 +15,7 @@ REPAIR_DEPENDENCIES = {
     "known_crafting_recipes": (("skills",), ("world_summary", "known_crafting_items", "starting_items", "skills"), ("crafting_knowledge",)),
     "starting_items": (("starter_items", "skills"), ("world_summary", "currency_denominations"), ("starter_inventory", "source_index_rule", "category_rule", "storage_rule", "inventory_storage")),
     "starting_npcs": (("starting_npcs", "starting_party_npc_ids", "world_species"),
-                      ("world_summary", "locations", "start_location"), ("events", "world_species")),
+                      ("world_summary", "locations", "start_location"), ("events", "starting_party", "world_species")),
     "skills": (("skills", "character"), ("world_summary",), ("skill_generation", "skill_limits")),
     "starting_spells": (("magic", "skills"), ("world_summary", "skills"), ("magic",)),
     "locations": (("start_location", "start_location_mode"), ("world_summary", "start_location"), ("travel_locations", "starting_location")),

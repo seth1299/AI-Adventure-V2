@@ -1,0 +1,63 @@
+name,habitats,genre,description,craft_types,possible_uses
+Aerlace Husk,mountain|grassland,fantasy,"A hollow seed husk that floats a finger's breadth above bare ground.",Alchemy,Levitation
+Amberdown Husk,grassland|agriculture,any,"A seed husk lined with soft golden down.",Tailoring|Upholstery,Insulation|Padding
+Beadcap Polypore,forest,any,"A woody shelf fungus dotted with amber-colored knobs.",Dyeing|Painting,Coloring
+Bellglass Sliver,urban|cave,fantasy,"A clear mineral shard that hums faintly in the presence of magic.",Alchemy,Magic Detection
+Brightrind Spore,forest|cave,fantasy,"Dust from a black-capped fungus that glows when disturbed.",Alchemy,Illumination
+Brineflint Chip,coast|cave,any,"Dark stone chips with pale bands deposited along the cracks.",Blacksmithing|Stoneworking,Polishing
+Cavewick Thread,cave,fantasy,"A pale strand from a cave growth that gives off a faint cool light.",Enchanting|Weaving,Illumination|Decoration
+Chalkcrest Shell,coast,any,"A broad shell with a naturally powdery outer layer.",Pottery|Painting,Coating
+Cindercoil Scale,industrial|mountain,fantasy,"A red mineral scale that curls inward when held near a flame.",Alchemy,Fire Resistance
+Cliffpaper Shale,mountain|cave,any,"A banded stone that splits into surprisingly thin sheets.",Carpentry|Stoneworking,Decoration
+Copperbark Flake,forest|agriculture,any,"Papery bark flecked with a dull copper sheen.",Papermaking|Dyeing,Coloring
+Dewcatch Salt,desert|cave,fantasy,"White crystals that turn gray as they draw impurities from standing water.",Alchemy,Purification
+Driftlung Pearl,coast|river,fantasy,"A hollow blue pearl that releases tiny air bubbles when submerged.",Alchemy,Water Breathing
+Dunewax Nodule,desert,any,"A dusty lump of hardened resin that forms on dry shrubs.",Carpentry|Leatherworking,Coating
+Echochalk Pin,cave|mountain,any,"A pale mineral formation with a porous outer rind.",Stoneworking|Blacksmithing,Marking|Polishing
+Fenwax Flake,wetland,any,"A waxy coating shed in flakes by mat-forming pond plants.",Alchemy|Leatherworking,Skin Care|Waterproofing
+Fernshadow Gall,forest,any,"A hard green knot found on the underside of a broad fern.",Alchemy,Skin Care
+Ferrosilt Beads,industrial|river,sci_fi,"Tiny ferrous spheres trapped in collection screens near processing runoff.",Electronics,Conductivity
+Flintwake Bud,grassland|agriculture,fantasy,"A stiff yellow bud that clicks open at the first touch of dawn.",Alchemy,Alertness
+Frostfelt Mat,tundra|mountain,any,"A low mat of woolly growth found on sheltered stone.",Tailoring|Upholstery,Insulation
+Gloamfold Ink,wetland|coast,fantasy,"Dark sap from a folded frond that briefly copies the colors around it.",Alchemy,Illusion
+Grainward Husk,agriculture|urban,fantasy,"A waxy husk gathered from the eaves of old granaries.",Alchemy,Preservation
+Greyveil Puff,forest|wetland,fantasy,"A gray puffball whose dry skin absorbs the smells around it.",Alchemy,Scent Masking
+Grotto Felt,cave,any,"A fibrous mineral mat clinging to damp stone.",Masonry,Reinforcement|Coating
+Hearthknot Resin,forest|industrial,fantasy,"Resin from a heat-twisted knot that stretches into sticky strands.",Alchemy,Adhesion|Sealing
+Hearthpetal Flake,grassland|agriculture,any,"An orange petal that dries flat and retains its color.",Dyeing,Coloring
+Hollowspire Crystal,cave,fantasy,"An ivory crystal with a narrow hollow center.",Alchemy|Enchanting,Stabilization
+Hushbell Pith,grassland|forest,fantasy,"Spongy pith from a tiny bell-shaped bloom that folds inward at twilight.",Alchemy,Sleep
+Icegrain Scale,tundra,any,"Thin layers of cloudy mineral gathered from exposed rock seams.",Jewelry Making|Painting,Decoration
+Kilnstring,industrial|urban,any,"Pale heat-resistant fiber recovered from discarded kiln lining.",Pottery|Blacksmithing,Insulation|Padding
+Lambent Nacre,coast|cave,fantasy,"A shell lining that flashes when a stray spell passes over it.",Alchemy,Warding
+Marshglass Reed,wetland|river,any,"A jointed reed with a glossy, mica-like surface.",Weaving|Carpentry,Reinforcement
+Meadowseal Gum,grassland,any,"Beads of rubbery sap left on the stems of a low meadow plant.",Carpentry|Leatherworking,Adhesion|Sealing
+Mortarblush Grain,urban|industrial,any,"Fine pink grains weathered from old colored masonry.",Masonry|Painting,Coloring
+Mossstitch Filament,forest|river,fantasy,"A soft moss strand that draws itself into a loose knot when damp.",Alchemy,Wound Care
+Ochre Lace,desert|mountain,any,"A friable mineral web tinted orange by its surroundings.",Painting|Pottery,Coloring
+Orchardweft,agriculture,any,"Tough fibers left behind by a mature climbing plant.",Weaving|Ropemaking,Binding|Reinforcement
+Pearlwrack Flake,coast,any,"A nacre-colored flake shed by an encrusting shore organism.",Alchemy,Cooling
+Pebblefelt,river|mountain,any,"A short mat of fibers anchored to stones below the waterline.",Weaving|Ropemaking,Reinforcement
+Pithbead Cluster,agriculture|grassland,any,"A cluster of springy pith beads that stays light after drying.",Upholstery|Paper Crafting,Padding|Decoration
+Quiltmoss Tuft,wetland|forest,any,"Dense moss that grows in overlapping pads on damp roots.",Gardening,Moisture retention
+Radiator Felt,industrial,sci_fi,"A woven thermal mesh cut away from an obsolete radiator panel.",Engineering,Insulation|Repair
+Rainlace Lichen,forest|mountain,any,"Pale, branching lichen that turns translucent in mist.",Upholstery,Padding
+Rimeheart Grain,tundra|mountain,fantasy,"A blue mineral grain that stays dry even when pressed into snow.",Alchemy,Frost Resistance
+Rippleclay,river,any,"Fine gray clay with bands of mica washed smooth by the current.",Pottery,Decoration|Coating
+Rootbed Film,agriculture|industrial,sci_fi,"A tough translucent membrane shed by hydroponic root mats.",Engineering|Leatherworking,Repair|Reinforcement
+Sandcup Gel,desert,any,"A clear gel carried in the protected cups of a hardy dune plant.",Alchemy,Cooling
+Siltbell Capsule,wetland|river,any,"A buoyant seed capsule shaped like a small bell.",Weaving|Upholstery,Padding|Decoration
+Snowcurl Root,tundra,any,"A wiry root packed into tightly curled bunches below a mat of pale leaves.",Alchemy,Warming
+Sootglass Grit,industrial|urban,any,"Fine opaque glass grains left around old workshops.",Glassworking|Painting,Decoration
+Spectral Bloom Flake,agriculture|wetland,sci_fi,"A thin metallic-looking layer skimmed from a cultivation surface.",Optics|Electronics,Light Filtering
+Static Mesh Offcut,industrial|urban,sci_fi,"A strip of honeycomb shielding with an intact conductive weave.",Electronics,Shielding
+Stillwater Spangle,wetland|river,fantasy,"A translucent frond with tiny glints that remain visible in shade.",Alchemy|Painting,Decoration|Illumination
+Sunspool Thorn,desert|grassland,any,"A hollow thorn enclosing a tightly coiled strand.",Tailoring|Weaving,Binding|Weaving
+Thimblebloom Pollen,grassland|agriculture,any,"Rust-colored pollen released by deep cup-shaped flowers.",Alchemy,Skin Care
+Thornward Seed,agriculture|grassland,fantasy,"A striped seed from a vine that grows through patches of blighted earth.",Alchemy,Antidotes
+Tidefoam Fiber,coast,any,"Cream-colored plant fiber left in light tangles by the receding tide.",Ropemaking|Papermaking,Binding|Papermaking
+Tinskin Curl,industrial|urban,any,"A thin curl of metal with a soft backing and smooth outer face.",Blacksmithing|Engineering,Repair
+Veilseed Pod,forest|grassland,fantasy,"A dry pod with a thin inner membrane that shimmers at dusk.",Tailoring|Dyeing,Decoration
+Veinmirror Scale,cave|mountain,any,"A thin reflective flake from a layered stone seam.",Jewelry Making|Painting,Coating|Decoration
+Wayfarer Knot,desert|grassland,fantasy,"A tough root knot borne by plants along old roads and dry paths.",Alchemy,Stamina
+Windstitch Grass,grassland,any,"Long grass blades with a durable central fiber.",Weaving|Ropemaking,Weaving|Binding

@@ -4,6 +4,7 @@ import logging
 from functools import wraps
 from ai_adventure.ui.survival_controller import SurvivalController
 from ai_adventure.ui.travel_controller import TravelAssessmentController
+from ai_adventure.ui.tutorial import TutorialController
 
 from ai_adventure.ui.common import *  # noqa: F401,F403
 from ai_adventure.ui.dialogues import *  # noqa: F401,F403
@@ -43,39 +44,119 @@ def _persist_tab_changes(method):
 
 
 class _DetachableTabBar(QTabBar):
-    """Movable tab bar that requests detachment after an outside drag release."""
+    """Keep Qt's docked reordering and preview an outside drop as a window."""
 
     detach_requested = Signal(str, QPoint)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(self, tabs: QTabWidget) -> None:
+        super().__init__(tabs)
+        self._tabs = tabs
         self._pressed_tab_key = ""
         self._press_global_position = QPoint()
+        self._detach_preview: QFrame | None = None
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """Remembers the stable key for the tab being dragged."""
 
-        index = self.tabAt(event.position().toPoint())
-        self._pressed_tab_key = (
-            str(self.tabData(index) or "") if index >= 0 else ""
-        )
-        self._press_global_position = event.globalPosition().toPoint()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._end_drag()
+            index = self.tabAt(event.position().toPoint())
+            if index >= 0:
+                self._pressed_tab_key = str(self.tabData(index) or "")
+                self._press_global_position = event.globalPosition().toPoint()
         super().mousePressEvent(event)
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        """Detaches a dragged tab when the pointer is released outside the bar."""
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        super().mouseMoveEvent(event)
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            self._end_drag()
+            return
+        if not self._can_detach_at(event):
+            if self._detach_preview is not None:
+                self._detach_preview.hide()
+            return
 
         global_position = event.globalPosition().toPoint()
-        dragged_far_enough = (
-            global_position - self._press_global_position
-        ).manhattanLength() >= QApplication.startDragDistance()
-        released_outside = not self.rect().contains(event.position().toPoint())
-        tab_key = self._pressed_tab_key
-        super().mouseReleaseEvent(event)
-        self._pressed_tab_key = ""
+        if self._detach_preview is None:
+            index = next((i for i in range(self.count()) if self.tabData(i) == self._pressed_tab_key), -1)
+            if index < 0:
+                self._end_drag()
+                return
+            self._detach_preview = self._build_detach_preview(index)
 
-        if tab_key and dragged_far_enough and released_outside:
-            self.detach_requested.emit(tab_key, global_position)
+        preview = self._detach_preview
+        position = global_position + QPoint(16, 18)
+        screen = QApplication.screenAt(global_position)
+        if screen is not None:
+            area = screen.availableGeometry()
+            if position.x() + preview.width() > area.right() + 1:
+                position.setX(global_position.x() - preview.width() - 16)
+            if position.y() + preview.height() > area.bottom() + 1:
+                position.setY(global_position.y() - preview.height() - 18)
+            position.setX(max(area.left(), position.x()))
+            position.setY(max(area.top(), position.y()))
+        preview.move(position)
+        preview.show()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        tab_key = ""
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._can_detach_at(event):
+                tab_key = self._pressed_tab_key
+            self._end_drag()
+        super().mouseReleaseEvent(event)
+        if tab_key:
+            self.detach_requested.emit(tab_key, event.globalPosition().toPoint())
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() in {QEvent.Type.Hide, QEvent.Type.UngrabMouse}:
+            self._end_drag()
+        return super().event(event)
+
+    def _can_detach_at(self, event: QMouseEvent) -> bool:
+        return (
+            bool(self._pressed_tab_key)
+            and not self.rect().contains(event.position().toPoint())
+            and (event.globalPosition().toPoint() - self._press_global_position).manhattanLength()
+            >= QApplication.startDragDistance()
+        )
+
+    def _end_drag(self) -> None:
+        self._pressed_tab_key = ""
+        if self._detach_preview is not None:
+            self._detach_preview.hide()
+            self._detach_preview.deleteLater()
+            self._detach_preview = None
+
+    def _build_detach_preview(self, index: int) -> QFrame:
+        preview = QFrame(self, Qt.WindowType.ToolTip | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        preview.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        preview.setObjectName("tabDetachPreview")
+        preview.setStyleSheet(
+            "QFrame#tabDetachPreview { background: palette(window); border: 1px solid palette(highlight); }"
+        )
+        layout = QVBoxLayout(preview)
+        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setSpacing(6)
+        title = QLabel(self.tabText(index))
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setStyleSheet("font-weight: bold;")
+        layout.addWidget(title)
+        page = self._tabs.widget(index)
+        if page is not None and page.isVisible():
+            snapshot = page.grab()
+            if not snapshot.isNull():
+                ratio = snapshot.devicePixelRatio()
+                thumbnail = QLabel()
+                thumbnail.setPixmap(snapshot.scaled(
+                    round(280 * ratio), round(165 * ratio),
+                    Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+                ))
+                layout.addWidget(thumbnail, alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(QLabel("Release to open in a new window"))
+        preview.adjustSize()
+        return preview
 
 
 class _DetachedTabWindow(QMainWindow):
@@ -340,6 +421,31 @@ class GameShell(QWidget):
         layout.addWidget(self.tabs)
 
         self.setLayout(layout)
+
+    def register_tutorial(self, tutorial: TutorialController) -> None:
+        anchors = {
+            "conversation": {
+                "action_mode": self.story_screen.action_combo,
+                "input": self.story_screen.player_input,
+                "submit": self.story_screen.submit_button,
+                "queue": self.story_screen.queue_button,
+            },
+            "character": {
+                "edit": self.character_screen.edit_profile_button,
+                "save_character": self.character_screen.save_character_button,
+            },
+            "travel": {"map": self.travel_screen.map_button},
+            "inventory": {"move_selected": self.inventory_screen.move_selected_button},
+            "stats": {
+                "skills": self.stats_screen.skills_table,
+                "spend_rewards": self.stats_screen.spend_rewards_button,
+            },
+            "notes": {"add_entry": self.notes_screen.add_entry_button},
+        }
+        for key, targets in anchors.items():
+            if key in self._tab_specs:
+                screen, _label, _closable = self._tab_specs[key]
+                tutorial.register(f"game_{key}", screen, **targets)
 
     def _visual_asset_request(
         self, subject_type: str, subject_key: str

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ai_adventure.item_names import singularize_item_name as _singularize_stack_item_name
 from ai_adventure.suggested_actions import saved_actions
+from ai_adventure.story_preferences import normalize_game_genres
 
 from dataclasses import dataclass
 import logging
@@ -408,7 +409,7 @@ class NewGameService:
                 )
                 NewGameService.apply_fallback_currency(repository, setup)
 
-        selected_genre = str(getattr(result, "selected_genre", "") or "").strip()
+        selected_genre = normalize_game_genres(getattr(result, "selected_genre", ""))
         if selected_genre:
             repository.set_setting("world.genre", selected_genre)
             repository.set_setting(
@@ -846,6 +847,7 @@ def _apply_new_game_crafting_knowledge(
             result_item_name=str(
                 raw_recipe.get("result_item_name", result_text) or result_text
             ).strip(),
+            result_item_description=str(raw_recipe.get("result_item_description") or "").strip(),
             skill_name=str(raw_recipe.get("skill_name", "Crafting") or "Crafting").strip(),
             stages=(
                 raw_recipe.get("stages", [])
@@ -1042,7 +1044,7 @@ def _starter_items_for_save(
             )[:120]
             or "actively_carried"
         )
-        for field_name in ("weight_lb", "carrying_capacity_lb"):
+        for field_name in ("weight_lb", "carrying_capacity_lb", "equipment_slot"):
             if field_name in setup_item:
                 item[field_name] = setup_item[field_name]
         for field_name in ("moveable", "storable"):
@@ -1179,6 +1181,7 @@ def _fallback_starter_item_from_setup(
         "item_type",
         "weight_lb",
         "carrying_capacity_lb",
+        "equipment_slot",
         "moveable",
         "storable",
         "container",

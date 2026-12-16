@@ -1,5 +1,19 @@
 from __future__ import annotations
+import re
 from typing import Any
+
+
+SCI_FI_GENRE = "Sci-Fi"
+
+
+def normalize_game_genres(value: Any) -> str:
+    """Use the same Sci-Fi label in new setups and older templates."""
+    genres = [part.strip() for part in str(value or "").split(",")]
+    return ", ".join(
+        SCI_FI_GENRE if re.fullmatch(r"sci[\s_-]*fi|science[\s_-]+fiction", part, re.IGNORECASE)
+        else part for part in genres if part
+    )
+
 
 FIGHTING_FOCUS_LEVELS = ("low", "balanced", "high")
 FIGHTING_FOCUS_LABELS = {"low": "Low - Fighting is uncommon", "balanced": "Balanced - Fighting when the story calls for it", "high": "High - Fighting is a major focus"}

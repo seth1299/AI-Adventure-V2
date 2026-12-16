@@ -1,0 +1,214 @@
+{
+  "topics": [
+    {
+      "id": "main_menu",
+      "section": "main_menu",
+      "title": "Main Menu",
+      "cards": [
+        {
+          "id": "new_game",
+          "title": "New Game",
+          "targets": ["new_game"],
+          "text": "Choose New Game to set up a new adventure.",
+          "build": "standard"
+        },
+        {
+          "id": "new_playtest",
+          "title": "New Playtest",
+          "targets": ["new_game"],
+          "text": "Choose New Playtest to name and create a save for testing the app.",
+          "build": "playtesting"
+        },
+        {
+          "id": "existing_saves",
+          "title": "Existing Saves",
+          "targets": ["existing_saves"],
+          "text": "Select an existing save here. Then choose Load Game to resume it, or use Rename Save or Delete Save to manage it."
+        },
+        {
+          "id": "settings_and_help",
+          "title": "Settings and Help",
+          "targets": ["settings", "help"],
+          "text": "Settings opens the app’s appearance and audio preferences. Help has the tutorial text and a switch for automatic tips."
+        }
+      ]
+    },
+    {
+      "id": "new_game_choice",
+      "section": "setup",
+      "title": "Start a New Game",
+      "cards": [
+        {
+          "id": "setup_options",
+          "title": "Start From Scratch or Load Template",
+          "targets": ["scratch", "load_template"],
+          "text": "Choose Start From Scratch for a blank setup, or Load Template to reuse details you saved earlier. You can edit the setup before starting.",
+          "build": "standard"
+        }
+      ]
+    },
+    {
+      "id": "wizard_adventure",
+      "section": "setup",
+      "title": "Adventure",
+      "cards": [
+        {
+          "id": "name",
+          "title": "Game Name",
+          "targets": ["name"],
+          "text": "Enter the name you want to see in the Main Menu’s save list.",
+          "build": "standard"
+        },
+        {
+          "id": "world_details",
+          "title": "World Details",
+          "targets": ["world_details"],
+          "text": "Use this field to enter setting details you already know, such as places, factions, or themes. You can leave it blank.",
+          "build": "standard"
+        }
+      ]
+    },
+    {
+      "id": "wizard_world_species",
+      "section": "setup",
+      "title": "World Species",
+      "cards": [
+        {
+          "id": "roster",
+          "title": "Species roster",
+          "targets": ["roster"],
+          "text": "This list shows the species you’ve added for this world. Use Add New Species to select a profile or create your own. You can leave the list empty.",
+          "build": "standard"
+        }
+      ]
+    },
+    {
+      "id": "wizard_starting_locations",
+      "section": "setup",
+      "title": "Starting Locations",
+      "cards": [
+        {
+          "id": "add_location",
+          "title": "Add Location",
+          "targets": ["add_location"],
+          "text": "Add a row to enter a starting location and its details. Use the Start Location drop-down above the table to choose where the first scene begins.",
+          "build": "standard"
+        }
+      ]
+    },
+    {
+      "id": "wizard_character",
+      "section": "setup",
+      "title": "Character Setup",
+      "cards": [
+        {
+          "id": "character_name",
+          "title": "Character Name",
+          "targets": ["name"],
+          "text": "Enter your character’s name here. The fields on this page also let you set pronouns, species, age, and other profile details.",
+          "build": "standard"
+        }
+      ]
+    },
+    {
+      "id": "game_conversation",
+      "section": "in_game",
+      "title": "Conversation",
+      "cards": [
+        {
+          "id": "action_input",
+          "title": "Action input",
+          "targets": ["action_mode", "input"],
+          "text": "Choose a message type from the Action drop-down, then enter your message in the field beside it.",
+          "build": "standard"
+        },
+        {
+          "id": "submit_and_queue",
+          "title": "Submit and Queue",
+          "targets": ["submit", "queue"],
+          "text": "Use Submit to send the current action. Use Queue to add it to the action queue for later.",
+          "build": "standard"
+        }
+      ]
+    },
+    {
+      "id": "game_character",
+      "section": "in_game",
+      "title": "Character",
+      "cards": [
+        {
+          "id": "edit",
+          "title": "Edit Profile",
+          "targets": ["edit"],
+          "text": "Open the profile editor to update your character’s details in this adventure."
+        },
+        {
+          "id": "save_character",
+          "title": "Save to Saved Characters",
+          "targets": ["save_character"],
+          "text": "Store a reusable copy of this character’s profile. You can load the copy when setting up another adventure."
+        }
+      ]
+    },
+    {
+      "id": "game_travel",
+      "section": "in_game",
+      "title": "Travel",
+      "cards": [
+        {
+          "id": "map",
+          "title": "Map",
+          "targets": ["map"],
+          "text": "Open the map to see known locations and plan a route.",
+          "build": "standard"
+        }
+      ]
+    },
+    {
+      "id": "game_inventory",
+      "section": "in_game",
+      "title": "Inventory",
+      "cards": [
+        {
+          "id": "move_selected",
+          "title": "Move selected",
+          "targets": ["move_selected"],
+          "text": "Select items in the inventory, then use Move selected to choose where to put them."
+        }
+      ]
+    },
+    {
+      "id": "game_stats",
+      "section": "in_game",
+      "title": "Stats",
+      "cards": [
+        {
+          "id": "skills",
+          "title": "Skills",
+          "targets": ["skills"],
+          "text": "Review your character’s skills and their levels in this table."
+        },
+        {
+          "id": "spend_rewards",
+          "title": "Spend rewards",
+          "targets": ["spend_rewards"],
+          "text": "When rewards are available, use Spend rewards to see and apply the choices you’ve earned."
+        }
+      ]
+    },
+    {
+      "id": "game_notes",
+      "section": "in_game",
+      "title": "Notes",
+      "cards": [
+        {
+          "id": "add_entry",
+          "title": "Add new entry",
+          "targets": ["add_entry"],
+          "text": "Create a notes entry to keep track of details from this adventure.",
+          "build": "standard"
+        }
+      ]
+    }
+  ]
+}

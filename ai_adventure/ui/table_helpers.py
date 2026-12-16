@@ -454,7 +454,6 @@ def _set_remove_row_button(
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setToolTip(f"Remove this {item_label}.")
     button.setEnabled(not protected)
-    button.setVisible(not protected)
 
     def confirm_remove() -> None:
         current_row = _row_for_cell_widget(table, button)
@@ -475,6 +474,8 @@ def _set_remove_row_button(
 
     button.clicked.connect(confirm_remove)
     table.setCellWidget(row, column, button)
+    if protected:
+        button.hide()
     return button
 
 def _remove_table_row_by_button(table: QTableWidget, button: QPushButton) -> int:

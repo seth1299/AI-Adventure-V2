@@ -102,6 +102,7 @@ def normalize_recipe_plan(recipe: dict[str, Any]) -> dict[str, Any]:
         "required_tool_item_names": tool_names,
         "result_item_uuid": str(recipe.get("result_item_uuid", "")).strip(),
         "result_item_name": str(recipe.get("result_item_name", "")).strip(),
+        "result_item_description": str(recipe.get("result_item_description") or "").strip(),
     }
 
 
@@ -154,7 +155,7 @@ def evaluate_recipe_craftability(
         required = required_per_result * requested_quantity
         unit = normalize_measurement_unit(ingredient.get("measure_unit", "each"))
         owned_record = inventory_by_uuid.get(identity) if identity else None
-        if owned_record is None:
+        if not identity:
             owned_record = inventory_by_name.get(name.casefold())
         owned = int(owned_record.get("quantity", 0)) if owned_record else 0
         owned_unit = str(owned_record.get("quantity_unit", unit)) if owned_record else unit
@@ -192,6 +193,74 @@ def evaluate_recipe_craftability(
         "missing_ingredients": missing_ingredients,
         "missing_tools": missing_tools,
     }
+
+
+def allocate_recipe_ingredients(
+    recipe: dict[str, Any], inventory: list[dict[str, Any]], *, quantity: int = 1,
+) -> list[int] | None:
+    """Return the quantity to consume from each accessible stack, without mutation."""
+    consumed = [0] * len(inventory)
+    for ingredient in normalize_recipe_ingredients(recipe.get("ingredients", [])):
+        identity = ingredient.get("item_uuid")
+        if not identity:
+            return None
+        remaining = ingredient["quantity"] * ingredient["measure_amount"] * quantity
+        for index, item in enumerate(inventory):
+            if inventory_item_uuid(item) != identity:
+                continue
+            metadata = item.get("metadata") or {}
+            unit = str(item.get("quantity_unit", metadata.get("quantity_unit", "each")))
+            contents = metadata.get("container", {}).get("contents", {})
+            if not crafting_units_match(unit, ingredient["measure_unit"]) or contents.get("items") or contents.get("currency_base_units"):
+                continue
+            used = min(remaining, max(0, int(item["quantity"]) - consumed[index]))
+            consumed[index] += used
+            remaining -= used
+            if not remaining:
+                break
+        if remaining:
+            return None
+    return consumed
+
+
+def preview_crafting_queue(
+    recipes: list[dict[str, Any]], inventory: list[dict[str, Any]], processes: list[dict[str, Any]],
+) -> list[str]:
+    """Forecast one batch per queued recipe using the outputs of viable earlier batches."""
+    projected = list(inventory)
+    active = {str(process.get("recipe_id")): process for process in processes if isinstance(process, dict)}
+    statuses = []
+    for recipe in recipes:
+        plan = normalize_recipe_plan(recipe)
+        process = active.get(str(recipe["id"]))
+        pending = recipe if process is None else {
+            **recipe, "ingredients": [], "stages": plan["stages"][int(process.get("stage_index", 0)):],
+        }
+        availability = evaluate_recipe_craftability(pending, projected)
+        missing = [item["name"] for item in availability["missing_ingredients"]] + availability["missing_tools"]
+        if missing:
+            statuses.append("Missing " + ", ".join(dict.fromkeys(missing)))
+            continue
+        output_id = plan["result_item_uuid"]
+        consumed = allocate_recipe_ingredients(pending, projected)
+        if consumed is None or not output_id:
+            statuses.append("Ingredients cannot be used" if consumed is None else "Missing result item")
+            continue
+        remaining = [
+            {**item, "quantity": int(item["quantity"]) - used}
+            for item, used in zip(projected, consumed) if int(item["quantity"]) > used
+        ]
+        missing_tools = evaluate_recipe_craftability({**pending, "ingredients": []}, remaining)["missing_tools"]
+        if missing_tools:
+            statuses.append("Missing tools after ingredients are used: " + ", ".join(missing_tools))
+            continue
+        ready_now = evaluate_recipe_craftability(pending, inventory)["craftable"]
+        statuses.append("After earlier queued work" if not ready_now else "In progress" if process else "Ready in queue")
+        projected = remaining + [{
+            "name": plan["result_item_name"], "item_uuid": output_id, "quantity_unit": "each",
+            "quantity": max(1, _positive_int(process.get("quantity"), 1)) if process else 1,
+        }]
+    return statuses
 
 
 def active_stage_timing(stage: dict[str, Any], quantity: int, level: int) -> tuple[int, int]:

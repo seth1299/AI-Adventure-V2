@@ -46,6 +46,10 @@ class PlayerState:
     energy: int | None = None
     species: str = ""
     age: int | None = None
+    height_cm: float | None = None
+    height_unit: str = "ft/in"
+    weight_lb: float | None = None
+    weight_unit: str = "lb"
 
     def to_dict(self) -> dict[str, Any]:
         """Returns a JSON-serializable player-state dictionary."""

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ai_adventure.character_identity import normalize_character_age
+from ai_adventure.character_identity import CHARACTER_MEASUREMENT_FIELDS, normalize_character_age, normalize_character_measurements
 from ai_adventure.survival import survival_percentage
 from ai_adventure.calendar_system import (
     build_calendar_snapshot,
@@ -107,6 +107,9 @@ class StateManager:
                 ),
                 species=str(settings.values.get("player.species") or ""),
                 age=normalize_character_age(settings.values.get("player.age")),
+                **normalize_character_measurements({
+                    field: settings.values.get(f"player.{field}") for field in CHARACTER_MEASUREMENT_FIELDS
+                }),
                 appearance=str(settings.values.get("player.appearance", "")),
                 backstory=str(settings.values.get("player.backstory", "")),
                 condition=("Dead" if survival_death else "Incapacitated"

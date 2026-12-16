@@ -3,13 +3,14 @@ from __future__ import annotations
 import os
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QFont, QFontDatabase, QPalette
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QFileDialog, QFrame, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QFileDialog, QFrame, QPushButton, QWidget
 
 from ai_adventure.app.user_settings import (
     DEFAULT_UI_FONT_SIZE,
@@ -17,7 +18,7 @@ from ai_adventure.app.user_settings import (
     MIN_UI_FONT_SIZE,
     normalize_app_settings,
 )
-from ai_adventure.ui.dialogues import MainMenuSettingsDialog
+from ai_adventure.ui.dialogues import MainMenuSettingsDialog, NewGameTemplateManagerDialog
 from ai_adventure.ui.main_window import MainWindow
 from ai_adventure.ui.themes_audio import apply_application_theme
 from tests.qt_test_case import QtTestCase
@@ -180,6 +181,30 @@ class UiAppearanceTests(QtTestCase):
         )
         dialog.close()
 
+    def test_building_menu_dialogs_does_not_show_unparented_controls(self) -> None:
+        shown_windows: list[str] = []
+
+        class WindowObserver(QObject):
+            def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+                if event.type() == QEvent.Type.Show and isinstance(watched, QWidget) and watched.isWindow():
+                    shown_windows.append(type(watched).__name__)
+                return False
+
+        observer = WindowObserver()
+        self.app.installEventFilter(observer)
+        try:
+            with TemporaryDirectory() as directory:
+                settings = MainMenuSettingsDialog(settings={})
+                templates = NewGameTemplateManagerDialog(
+                    template_path=Path(directory) / "templates.json",
+                )
+                self.addCleanup(settings.deleteLater)
+                self.addCleanup(templates.deleteLater)
+        finally:
+            self.app.removeEventFilter(observer)
+
+        self.assertEqual(shown_windows, [])
+
     def test_in_game_settings_hides_audio_children_with_parent_toggles(self) -> None:
         from ai_adventure.ui.screens.settings import SettingsScreen
 
@@ -269,9 +294,8 @@ class UiAppearanceTests(QtTestCase):
         }
         apply_settings = Mock()
 
-        class FakeDialog:
-            def exec(self) -> QDialog.DialogCode:
-                return QDialog.DialogCode.Rejected
+        dialog = Mock()
+        dialog.exec.return_value = QDialog.DialogCode.Rejected
 
         window = type("Window", (), {})()
         window.app_settings = original_settings
@@ -283,10 +307,11 @@ class UiAppearanceTests(QtTestCase):
         window.app_paths = type("Paths", (), {"app_settings_path": Path("settings.json")})()
         window._apply_app_settings = apply_settings
 
-        with patch("ai_adventure.ui.main_window.MainMenuSettingsDialog", return_value=FakeDialog()):
+        with patch("ai_adventure.ui.main_window.MainMenuSettingsDialog", return_value=dialog):
             MainWindow.open_main_menu_settings(window)  # type: ignore[arg-type]
 
         apply_settings.assert_called_once_with(original_settings, persist=False)
+        dialog.deleteLater.assert_called_once_with()
 
     def test_application_theme_applies_and_resets_font(self) -> None:
         old_font = QFont(self.app.font())
@@ -319,6 +344,22 @@ class UiAppearanceTests(QtTestCase):
             self.app.setStyleSheet(old_stylesheet)
             for name, value in old_properties.items():
                 self.app.setProperty(name, value)
+
+    def test_opening_settings_with_current_appearance_skips_global_restyle(self) -> None:
+        appearance = {"font_family": "", "font_size": DEFAULT_UI_FONT_SIZE}
+        apply_application_theme("Light", appearance)
+
+        with (
+            patch.object(QApplication, "setStyleSheet") as set_stylesheet,
+            patch.object(QApplication, "setFont") as set_font,
+        ):
+            dialog = MainMenuSettingsDialog(
+                settings={"theme": "Light", "appearance": appearance},
+                tts_enabled=False,
+            )
+            self.addCleanup(dialog.deleteLater)
+            set_stylesheet.assert_not_called()
+            set_font.assert_not_called()
 
 
 if __name__ == "__main__":

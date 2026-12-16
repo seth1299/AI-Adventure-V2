@@ -3,9 +3,10 @@ from math import ceil
 from typing import cast
 from PySide6.QtWidgets import QBoxLayout, QLayout
 
+from ai_adventure.character_identity import CHARACTER_MEASUREMENT_FIELDS
 from ai_adventure.saved_characters import SavedCharacterLibrary
 from ai_adventure.ui.saved_characters import save_profile
-from ai_adventure.ui.widgets.character_identity import CharacterAgeInput, CharacterSpeciesCombo
+from ai_adventure.ui.widgets.character_identity import CharacterAgeInput, CharacterMeasurements, CharacterSpeciesCombo
 from ai_adventure.world_species import normalize_world_species
 from ai_adventure.ui.common import *  # noqa: F401,F403
 from ai_adventure.ui.dialogues import *  # noqa: F401,F403
@@ -87,25 +88,9 @@ class CharacterScreen(RepositoryBackedWidget):
         self.species_combo.currentIndexChanged.connect(self._save_character)
         self.age_input = CharacterAgeInput()
         self.age_input.editingFinished.connect(self._save_character)
-        self.health_current_input = QSpinBox()
-        self.health_current_input.setRange(0, 9999)
-        self.health_current_input.valueChanged.connect(
-            lambda _value: self._handle_character_spin_changed()
-        )
-        self.health_max_input = QSpinBox()
-        self.health_max_input.setRange(1, 9999)
-        self.health_max_input.setValue(DEFAULT_PLAYER_MAX_HEALTH)
-        self.health_max_input.valueChanged.connect(
-            lambda _value: self._handle_character_spin_changed()
-        )
-        self.health_current_input.setEnabled(False)
-        self.health_max_input.setEnabled(False)
-        self.equipment_combos: dict[str, QComboBox] = {}
-        self._equipment_selection = {
-            slot: ""
-            for slot in EQUIPMENT_SLOTS
-        }
-
+        self.measurements = CharacterMeasurements()
+        self.measurements.height.changed.connect(self._save_character)
+        self.measurements.weight.changed.connect(self._save_character)
         self.appearance_input = _ProfileEditor()
         self.backstory_input = _ProfileEditor()
         self.notes_input = _ProfileEditor()
@@ -120,23 +105,6 @@ class CharacterScreen(RepositoryBackedWidget):
         self.appearance_input.setPlaceholderText("Visible traits, clothing, manner, scars, voice...")
         self.backstory_input.setPlaceholderText("Origin, important history, relationships, goals...")
         self.notes_input.setPlaceholderText("Player notes about this character...")
-
-        for slot in EQUIPMENT_SLOTS:
-            combo = QComboBox()
-            combo.setToolTip(
-                (
-                    "Optional hand slot. One-handed weapons may be placed in "
-                    "either hand; an owned copy can occupy only one slot."
-                )
-                if slot in {"Main Hand", "Off Hand"}
-                else "Backpacks and satchels declared for the Back slot." if slot == "Back"
-                else (
-                    "Forced armor slot. Equipping armor fills every body slot "
-                    "listed in that item's coverage metadata."
-                )
-            )
-            combo.currentIndexChanged.connect(lambda _index, slot=slot: self._equipment_changed(slot))
-            self.equipment_combos[slot] = combo
 
         identity_group = QGroupBox("Identity")
         identity_layout = QFormLayout()
@@ -154,31 +122,21 @@ class CharacterScreen(RepositoryBackedWidget):
         )
         identity_layout.addRow("Species:", self.species_combo)
         identity_layout.addRow("Age:", self.age_input)
+        self.measurements.add_rows(identity_layout)
         identity_layout.addRow("Appearance:", self.appearance_input)
         identity_layout.addRow("Backstory:", self.backstory_input)
         identity_layout.addRow("Notes:", self.notes_input)
         identity_group.setLayout(identity_layout)
         self._profile_markdown_target = self.backstory_input
 
-        self.stats_group = QGroupBox("Vitals")
-        stats_layout = QFormLayout()
-        stats_layout.addRow("Health:", _spin_pair_row(self.health_current_input, self.health_max_input))
-        self.carrying_summary_label = QLabel()
-        self.carrying_summary_label.setWordWrap(True)
-        stats_layout.addRow("Carrying:", self.carrying_summary_label)
-        self.stats_group.setLayout(stats_layout)
-
-        self.equipment_group = QGroupBox("Equipment")
-        equipment_layout = QFormLayout()
-        for slot in EQUIPMENT_SLOTS:
-            equipment_layout.addRow(f"{slot}:", self.equipment_combos[slot])
-        self.equipment_group.setLayout(equipment_layout)
-
         self.condition_group = QGroupBox("Status")
         condition_layout = QFormLayout()
         self.condition_label = QLabel("Healthy")
         self.condition_label.setStyleSheet("font-size: 16px; font-weight: 600;")
         condition_layout.addRow("Condition:", self.condition_label)
+        self.health_label = QLabel()
+        self.health_label.setTextFormat(Qt.TextFormat.PlainText)
+        condition_layout.addRow("Health:", self.health_label)
         self.condition_group.setLayout(condition_layout)
 
         self.portrait_group = QGroupBox("Portrait")
@@ -209,6 +167,8 @@ class CharacterScreen(RepositoryBackedWidget):
         self.profile_species_label = QLabel()
         self.profile_species_label.setTextFormat(Qt.TextFormat.PlainText)
         self.profile_age_label = QLabel()
+        self.profile_height_label = QLabel()
+        self.profile_weight_label = QLabel()
         self.profile_pronouns_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
@@ -222,6 +182,8 @@ class CharacterScreen(RepositoryBackedWidget):
         )
         profile_identity_layout.addRow("Species:", self.profile_species_label)
         profile_identity_layout.addRow("Age:", self.profile_age_label)
+        profile_identity_layout.addRow("Height:", self.profile_height_label)
+        profile_identity_layout.addRow("Weight:", self.profile_weight_label)
         self.profile_identity_display = QWidget()
         self.profile_identity_display.setLayout(profile_identity_layout)
 
@@ -285,11 +247,6 @@ class CharacterScreen(RepositoryBackedWidget):
         header_layout.addWidget(self.condition_group)
         header_layout.addWidget(self.profile_pages)
 
-        secondary_layout = QHBoxLayout()
-        secondary_layout.addWidget(self.stats_group, 1, Qt.AlignmentFlag.AlignTop)
-        secondary_layout.addWidget(self.equipment_group, 1, Qt.AlignmentFlag.AlignTop)
-
-        header_layout.addLayout(secondary_layout)
         header_layout.addStretch()
         details = QWidget()
         details.setLayout(header_layout)
@@ -440,6 +397,8 @@ class CharacterScreen(RepositoryBackedWidget):
         self.profile_species_label.setText(self.species_combo.currentData() or "Not specified")
         age = self.age_input.age()
         self.profile_age_label.setText(f"{age} years" if age is not None else "Not specified")
+        self.profile_height_label.setText(self.measurements.height.display_text())
+        self.profile_weight_label.setText(self.measurements.weight.display_text())
         _set_markdown_text(
             self.profile_appearance_display,
             self.appearance_input.toPlainText(),
@@ -510,11 +469,7 @@ class CharacterScreen(RepositoryBackedWidget):
                 )
             )
         )
-        # Status is part of the profile summary in every game mode.  The
-        # Derived health and held/worn gear are relevant in every game.
         self.condition_group.setVisible(True)
-        self.stats_group.setVisible(True)
-        self.equipment_group.setVisible(True)
         self.name_pronunciation_label.setVisible(narrator_enabled)
         self.name_pronunciation_input.setVisible(narrator_enabled)
 
@@ -532,13 +487,11 @@ class CharacterScreen(RepositoryBackedWidget):
                 self._set_pronouns(DEFAULT_CHARACTER_PRONOUNS)
                 self.species_combo.set_species([], "")
                 self.age_input.setValue(0)
+                self.measurements.set_profile({})
                 self.appearance_input.clear()
                 self.backstory_input.clear()
                 self.notes_input.clear()
-                self.health_current_input.setValue(DEFAULT_PLAYER_MAX_HEALTH)
-                self.health_max_input.setValue(DEFAULT_PLAYER_MAX_HEALTH)
-                self._populate_equipment_combos([], empty_equipment())
-                self._sync_equipment_summary()
+                self.health_label.setText(f"{DEFAULT_PLAYER_MAX_HEALTH} / {DEFAULT_PLAYER_MAX_HEALTH}")
                 self.condition_label.setText("Healthy")
                 self._sync_contextual_controls(None)
                 self._sync_profile_preview(has_portrait=False)
@@ -546,8 +499,6 @@ class CharacterScreen(RepositoryBackedWidget):
                 return
 
             state = StateManager(repository).load_state()
-            inventory_items = repository.list_accessible_inventory_items()
-            equipment = normalize_equipment(repository.get_player_equipment(), inventory_items)
             self.name_input.setText(state.player.name)
             self.name_pronunciation_input.setText(state.player.name_pronunciation)
             self._set_pronouns(state.player.pronouns)
@@ -557,15 +508,11 @@ class CharacterScreen(RepositoryBackedWidget):
                 default_to_roster=False,
             )
             self.age_input.setValue(state.player.age or 0)
+            self.measurements.set_profile({field: getattr(state.player, field) for field in CHARACTER_MEASUREMENT_FIELDS})
             self.appearance_input.setPlainText(state.player.appearance)
             self.backstory_input.setPlainText(state.player.backstory)
             self.notes_input.setPlainText(state.player.notes)
-            self.health_max_input.setValue(max(1, int(state.player.health_max)))
-            self.health_current_input.setValue(
-                max(0, min(int(state.player.health_current), self.health_max_input.value()))
-            )
-            self._populate_equipment_combos(inventory_items, equipment)
-            self._sync_equipment_summary()
+            self.health_label.setText(f"{state.player.health_current} / {state.player.health_max}")
             self.condition_label.setText(state.player.condition or "Healthy")
             portrait_asset = repository.get_visual_asset(
                 "player",
@@ -588,7 +535,7 @@ class CharacterScreen(RepositoryBackedWidget):
         finally:
             self._loading_character = False
             self._last_saved_character_payload = (
-                self._character_payload(repository) if repository is not None else None
+                self._character_profile_from_controls() if repository is not None else None
             )
 
     def _select_portrait_image(self) -> None:
@@ -629,34 +576,6 @@ class CharacterScreen(RepositoryBackedWidget):
 
         return super().eventFilter(watched, event)
 
-    def _handle_character_spin_changed(self) -> None:
-        """Keeps health bounds valid and persists playtesting stat edits."""
-
-        self._sync_health_bounds()
-        self._save_character()
-
-    def _character_payload(self, repository: SaveRepository) -> dict[str, Any]:
-        """Builds the character payload currently represented by the widgets."""
-
-        inventory_items = repository.list_accessible_inventory_items()
-        equipment = normalize_equipment(
-            {
-                slot: self.equipment_combos[slot].currentData() or ""
-                for slot in EQUIPMENT_SLOTS
-            },
-            inventory_items,
-        )
-        stats = repository.player_stats()
-        health_max = stats["health_max"]
-        health_current = stats["health_current"]
-
-        return {
-            **self._character_profile_from_controls(),
-            "health_current": health_current,
-            "health_max": health_max,
-            "equipment": equipment,
-        }
-
     def _character_profile_from_controls(self) -> dict[str, Any]:
         return {
             "name": self.name_input.text().strip(),
@@ -664,6 +583,7 @@ class CharacterScreen(RepositoryBackedWidget):
             "pronouns": self._pronouns_from_controls(),
             "species": self.species_combo.currentData() or "",
             "age": self.age_input.age(),
+            **self.measurements.profile(),
             "appearance": self.appearance_input.toPlainText().strip(),
             "backstory": self.backstory_input.toPlainText().strip(),
             "notes": self.notes_input.toPlainText().strip(),
@@ -679,7 +599,7 @@ class CharacterScreen(RepositoryBackedWidget):
         if repository.survival_status()["fate"] != "alive":
             return
 
-        payload = self._character_payload(repository)
+        payload = self._character_profile_from_controls()
         if payload == self._last_saved_character_payload:
             return
 
@@ -706,214 +626,16 @@ class CharacterScreen(RepositoryBackedWidget):
             repository.set_setting("player.pronouns", payload["pronouns"])
             repository.set_setting("player.species", payload["species"])
             repository.set_setting("player.age", payload["age"])
+            repository.set_player_measurements(payload)
             repository.set_setting("tts.pronunciation_map", pronunciation_map)
             repository.set_setting("player.appearance", payload["appearance"])
             repository.set_setting("player.backstory", payload["backstory"])
             repository.set_setting("player.notes", payload["notes"])
-            repository.set_player_equipment(payload["equipment"])
             self._last_saved_character_payload = payload
         finally:
             self._saving_character = False
 
-        self._sync_equipment_summary()
         self._sync_profile_preview(
             has_portrait=self.portrait_group.isVisible(),
         )
         self.notify_repository_changed()
-
-    def _populate_equipment_combos(
-        self,
-        inventory_items: list[dict[str, Any]],
-        equipment: dict[str, str],
-    ) -> None:
-        """Reloads all equipment dropdown choices."""
-
-        used_counts = equipment_item_counts(equipment, inventory_items)
-
-        for slot, combo in self.equipment_combos.items():
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItem("None", "")
-            selected_name = str(equipment.get(slot, "") or "")
-
-            for item in inventory_items:
-                item_name = str(item.get("name", "") or "").strip()
-
-                if not item_name or not item_is_valid_for_slot(item, slot):
-                    continue
-
-                is_selected_here = item_name.casefold() == selected_name.casefold()
-                available_quantity = max(
-                    0,
-                    _safe_int(item.get("quantity", 0), 0)
-                    - used_counts.get(item_name.casefold(), 0),
-                )
-
-                if is_selected_here or available_quantity > 0:
-                    combo.addItem(item_name, item_name)
-
-            _set_combo_to_data(combo, selected_name)
-            combo.blockSignals(False)
-
-        self._remember_equipment_selection()
-
-    def _equipment_changed(self, slot: str) -> None:
-        """Enforces equipment constraints when a dropdown changes."""
-
-        if self._loading_character:
-            return
-
-        selected_name = str(self.equipment_combos[slot].currentData() or "")
-        previous_name = self._equipment_selection.get(slot, "")
-        self._loading_character = True
-
-        try:
-            if previous_name and previous_name.casefold() != selected_name.casefold():
-                self._unequip_previous_item(previous_name)
-
-            selected_item = self._inventory_item_by_name(selected_name)
-
-            if selected_item is not None:
-                metadata = item_metadata(selected_item)
-
-                if str(metadata.get("item_type", "")).casefold() == "armor":
-                    self._equip_armor_in_covered_slots(
-                        selected_name,
-                        list(metadata.get("covers_body_parts", [])),
-                    )
-
-            main_name = str(
-                self.equipment_combos["Main Hand"].currentData() or ""
-            )
-            main_item = self._inventory_item_by_name(main_name)
-            main_is_two_handed = (
-                main_item is not None
-                and item_metadata(main_item).get("weapon_hands") == "two-handed"
-            )
-
-            if main_is_two_handed:
-                off_hand_name = str(
-                    self.equipment_combos["Off Hand"].currentData() or ""
-                )
-
-                if off_hand_name:
-                    self._clear_item_from_equipment(off_hand_name)
-
-            repository = self.repository()
-
-            if repository is not None:
-                inventory_items = repository.list_accessible_inventory_items()
-                equipment = repository.set_player_equipment(
-                    {
-                        equipment_slot: combo.currentData() or ""
-                        for equipment_slot, combo in self.equipment_combos.items()
-                    }
-                )
-                self._populate_equipment_combos(repository.list_accessible_inventory_items(), equipment)
-        except ValueError as exc:
-            if repository is not None:
-                self._populate_equipment_combos(repository.list_accessible_inventory_items(), repository.get_player_equipment())
-            QMessageBox.warning(self, "Cannot equip item", str(exc))
-        finally:
-            self._loading_character = False
-            self._remember_equipment_selection()
-
-        self._sync_equipment_summary()
-        self.notify_repository_changed()
-
-    def _unequip_previous_item(self, item_name: str) -> None:
-        """Clears every forced slot when the previous item was linked armor."""
-
-        item = self._inventory_item_by_name(item_name)
-
-        if (
-            item is not None
-            and str(item_metadata(item).get("item_type", "")).casefold() == "armor"
-        ):
-            self._clear_item_from_equipment(item_name)
-
-    def _equip_armor_in_covered_slots(
-        self,
-        item_name: str,
-        covered_slots: list[Any],
-    ) -> None:
-        """Equips one armor item into every slot its metadata covers."""
-
-        clean_slots = [
-            str(covered_slot)
-            for covered_slot in covered_slots
-            if str(covered_slot) in self.equipment_combos
-        ]
-        conflicting_items = {
-            str(self.equipment_combos[covered_slot].currentData() or "")
-            for covered_slot in clean_slots
-        }
-        conflicting_items.discard("")
-        conflicting_items = {
-            equipped_name
-            for equipped_name in conflicting_items
-            if equipped_name.casefold() != item_name.casefold()
-        }
-
-        for conflicting_item in conflicting_items:
-            self._clear_item_from_equipment(conflicting_item)
-
-        for covered_slot in clean_slots:
-            _set_combo_to_data(
-                self.equipment_combos[covered_slot],
-                item_name,
-            )
-
-    def _clear_item_from_equipment(self, item_name: str) -> None:
-        """Clears every slot currently occupied by the named item."""
-
-        folded_name = item_name.casefold()
-
-        for combo in self.equipment_combos.values():
-            equipped_name = str(combo.currentData() or "")
-
-            if equipped_name.casefold() == folded_name:
-                _set_combo_to_data(combo, "")
-
-    def _remember_equipment_selection(self) -> None:
-        """Stores the current dropdown state for the next user change."""
-
-        self._equipment_selection = {
-            slot: str(combo.currentData() or "")
-            for slot, combo in self.equipment_combos.items()
-        }
-
-    def _inventory_item_by_name(self, name: str) -> dict[str, Any] | None:
-        """Finds one current inventory item by name."""
-
-        repository = self.repository()
-
-        if repository is None or not name:
-            return None
-
-        for item in repository.list_accessible_inventory_items():
-            if str(item.get("name", "")).casefold() == name.casefold():
-                return item
-
-        return None
-
-    def _sync_health_bounds(self) -> None:
-        """Keeps current health inside max health."""
-
-        if self.health_current_input.value() > self.health_max_input.value():
-            self.health_current_input.setValue(self.health_max_input.value())
-
-    def _sync_equipment_summary(self) -> None:
-        """Show authoritative load and explain the carried bag contribution."""
-        self._sync_health_bounds()
-        repository = self.repository()
-        if repository is None:
-            self.carrying_summary_label.clear()
-            return
-        load = repository.inventory_load()
-        self.carrying_summary_label.setText(
-            f"{load['weight_lb']:g} / {load['capacity_lb']:g} lb\n"
-            f"Base {load['base_capacity_lb']:g} lb + carried bags {load['container_bonus_lb']:g} lb.\n"
-            "Bag bonuses apply while carried, including before equipping. "
-            "A bag without a carrying capacity bonus adds no capacity."
-        )

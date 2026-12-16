@@ -11,12 +11,13 @@ from ai_adventure.application.story_turn_service import StoryTurnService
 from ai_adventure.context.context_builder import AiContextBuilder
 from ai_adventure.core.state_manager import StateManager
 from ai_adventure.new_game_setup import build_new_game_setup_packet, fallback_world_summary, normalize_new_game_setup
-from ai_adventure.new_game_templates import load_new_game_template, save_new_game_template
+from ai_adventure.new_game_templates import load_new_game_template, load_new_game_templates, save_new_game_template
 from ai_adventure.persistence.save_repository import SaveRepository
 from ai_adventure.saved_characters import SavedCharacterLibrary
+from ai_adventure.ui.dialogues import NewGameTemplateManagerDialog
 from ai_adventure.ui.screens.character import CharacterScreen
 from ai_adventure.ui.wizards.new_game import NewGameWizard
-from ai_adventure.world_species import SPECIES_PROFILE_RULE, WORLD_SPECIES_RULE, bundled_species, normalize_world_species
+from ai_adventure.world_species import SPECIES_PROFILE_RULE, WORLD_SPECIES_RULE, SpeciesLibrary, bundled_species, normalize_world_species
 from tests.qt_test_case import QtTestCase
 
 
@@ -52,8 +53,8 @@ class WorldSpeciesTests(QtTestCase):
         wizard = NewGameWizard(tts_enabled=False, saved_species_dir=custom_dir)
         wizard.show()
         wizard.next()
-        page = wizard.world_species_page
-        self.assertIs(wizard.currentPage(), page)
+        page = wizard.world_species_editor
+        self.assertIs(wizard.currentPage(), wizard.world_species_page)
         self.menu_action(page, "Human").trigger()
         self.assertFalse(self.menu_action(page, "Human").isEnabled())
 
@@ -89,7 +90,7 @@ class WorldSpeciesTests(QtTestCase):
         self.assertEqual(reloaded.build_setup()["world_species"], wizard.build_setup()["world_species"])
 
         fresh = NewGameWizard(tts_enabled=False, saved_species_dir=custom_dir)
-        self.menu_action(fresh.world_species_page, "Glasskin").trigger()
+        self.menu_action(fresh.world_species_editor, "Glasskin").trigger()
         self.assertEqual(fresh.build_setup()["world_species"], [GLASSKIN])
 
         def edit_species_description():
@@ -102,14 +103,14 @@ class WorldSpeciesTests(QtTestCase):
                     editor.reject()
 
         QTimer.singleShot(0, edit_species_description)
-        fresh.world_species_page.edit_button.click()
+        fresh.world_species_editor.edit_button.click()
         self.assertEqual(fresh.build_setup()["world_species"], [
             {**GLASSKIN, "description": "A world-specific description."},
         ])
         self.assertEqual(json.loads(saved_file.read_text(encoding="utf-8")), GLASSKIN)
-        fresh.world_species_page.remove_button.click()
+        fresh.world_species_editor.remove_button.click()
         self.assertEqual(fresh.build_setup()["world_species"], [])
-        self.assertTrue(self.menu_action(fresh.world_species_page, "Glasskin").isEnabled())
+        self.assertTrue(self.menu_action(fresh.world_species_editor, "Glasskin").isEnabled())
 
     def test_world_species_survives_save_and_reaches_opening_and_story_prompts(self):
         self.assertEqual(normalize_new_game_setup({})["world_species"], [])
@@ -137,6 +138,40 @@ class WorldSpeciesTests(QtTestCase):
         self.assertIn(GLASSKIN["description"], story_prompt)
         self.assertIn(GLASSKIN["typical_weight"], story_prompt)
         self.assertIn(SPECIES_PROFILE_RULE, story_prompt)
+
+    def test_template_species_tab_edits_a_duplicate_using_the_shared_library(self):
+        species_dir = self.root / "saved_species"
+        SpeciesLibrary(species_dir).save(GLASSKIN)
+        character_library = SavedCharacterLibrary(self.root / "saved_characters", include_bundled=True)
+        path = self.root / "templates.json"
+        dialog = NewGameTemplateManagerDialog(
+            template_path=path, saved_species_dir=species_dir, saved_character_library=character_library,
+            include_bundled=True, tts_enabled=False,
+        )
+        self.addCleanup(dialog.close)
+        editor = dialog.world_species_editor
+        tabs = dialog._template_editor_tabs
+        self.assertEqual(tabs.tabText(tabs.indexOf(editor)), "World Species")
+
+        name = "The Road Under the Mountain"
+        row = next(index for index, template in enumerate(dialog.templates) if template.name == name)
+        dialog.template_list.setCurrentRow(row)
+        original_roster = editor.species()
+        self.assertEqual([species["name"] for species in original_roster], ["Dwarf", "Human"])
+
+        dialog._template_duplicate_button.click()
+        self.menu_action(editor, "Glasskin").trigger()
+        dialog._template_save_button.click()
+        [saved] = load_new_game_templates(path, normalize_setups=False)
+        self.assertEqual(saved.name, f"{name} Copy")
+        self.assertEqual(saved.setup["world_species"], [*original_roster, GLASSKIN])
+        self.assertEqual(saved.setup["saved_character"], "Oren Flint (Surveyor)")
+
+        row = next(index for index, template in enumerate(dialog.templates) if template.name == name)
+        dialog.template_list.setCurrentRow(row)
+        self.assertEqual(editor.species(), original_roster)
+        dialog.template_list.setCurrentRow(0)
+        self.assertEqual(editor.species(), [*original_roster, GLASSKIN])
 
     def test_bundled_profiles_and_legacy_gender_strings_load(self):
         defaults = {profile["name"]: profile for profile in bundled_species()}
@@ -193,15 +228,15 @@ class WorldSpeciesTests(QtTestCase):
         wizard = NewGameWizard(tts_enabled=False, saved_character_library=library)
         self.assertFalse(wizard.character_species_combo.isEnabled())
         roster = [GLASSKIN, {"name": "Human"}]
-        wizard.world_species_page.set_species(roster)
+        wizard.world_species_editor.set_species(roster)
         self.assertEqual(wizard.character_species_combo.currentData(), "Human")
-        wizard.world_species_page.set_species([GLASSKIN])
+        wizard.world_species_editor.set_species([GLASSKIN])
         self.assertEqual(wizard.character_species_combo.currentData(), "Glasskin")
-        wizard.world_species_page.set_species(roster)
+        wizard.world_species_editor.set_species(roster)
         combo = wizard.character_species_combo
         combo.setCurrentIndex(combo.findData("Glasskin"))
         combo.activated.emit(combo.currentIndex())
-        wizard.world_species_page.set_species(list(reversed(roster)))
+        wizard.world_species_editor.set_species(list(reversed(roster)))
         self.assertEqual(combo.currentData(), "Glasskin")
         wizard.character_age_input.setValue(45)
         library.save(wizard._character_profile_from_controls())

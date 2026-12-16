@@ -36,7 +36,10 @@ from ai_adventure.alchemy.ingredients import (
 from ai_adventure.app.api_key_store import read_api_key
 from ai_adventure.ai.request_metrics import measured_operation, record_attempt
 from ai_adventure.ai.gemini_client import create_gemini_client
-from ai_adventure.container_flow import CONTAINER_FLOW_RULE, ContainerFlowError, container_event_issues
+from ai_adventure.container_flow import (
+    CONTAINER_FLOW_RULE, ContainerFlowError, complete_empty_opening, container_event_issues,
+    normalize_empty_container_payloads,
+)
 from ai_adventure.app.features import is_playtesting_build
 from ai_adventure.app.app_paths import AppPaths
 from ai_adventure.item_categories import normalize_inventory_category
@@ -57,6 +60,7 @@ from ai_adventure.calendar_system import normalize_calendar_settings
 from ai_adventure.container_access import has_immediate_container_unlock_method
 from ai_adventure.inventory_storage import NEW_GAME_STORAGE_RULE
 from ai_adventure.new_game_setup import OPENING_SCENE_RULE
+from ai_adventure.context.naming import starting_npc_name_is_role_label
 from ai_adventure.world_species import SPECIES_PROFILE_RULE, normalize_world_species, relevant_species_profiles
 from ai_adventure.context.context_builder import CONTAINER_ACCESS_RULE
 from ai_adventure.context.creative_guardrails import (
@@ -418,6 +422,11 @@ NEW_GAME_CRAFTING_ITEM_SCHEMA: dict[str, Any] = {
     ],
     "additionalProperties": False,
 }
+CRAFTED_ITEM_DESCRIPTION_SCHEMA = {
+    "type": "string",
+    "description": "Short inventory description of the finished item itself. Keep recipe instructions, timing, and notes in their own fields.",
+}
+
 NEW_GAME_CRAFTING_RECIPE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -425,6 +434,7 @@ NEW_GAME_CRAFTING_RECIPE_SCHEMA: dict[str, Any] = {
         "ingredients": NONEMPTY_RECIPE_INGREDIENT_LIST_SCHEMA,
         "result": {"type": "string"},
         "result_item_name": {"type": "string"},
+        "result_item_description": CRAFTED_ITEM_DESCRIPTION_SCHEMA,
         "skill_name": {"type": "string"},
         "stages": {"type": "array", "items": CRAFTING_STAGE_SCHEMA, "minItems": 1},
         "required_tool_item_uuids": {"type": "array", "items": {"type": "string"}},
@@ -535,7 +545,7 @@ CONTAINER_METADATA_SCHEMA: dict[str, Any] = {
                 "currency_base_units": {"type": "integer", "minimum": 0},
                 "items": {
                     "type": "array",
-                    "items": {"anyOf": [{"type": "string", "description": "Exact database_id of a real item from item_catalog."}, CONTAINER_CONTENT_ITEM_SCHEMA]},
+                    "items": {"anyOf": [{"type": "string", "description": "Exact database ID of an item already stored inside this container."}, CONTAINER_CONTENT_ITEM_SCHEMA]},
                 },
             },
             "required": ["currency_base_units", "items"],
@@ -831,6 +841,7 @@ EVENT_RESPONSE_SCHEMA: dict[str, Any] = {
                 "ingredients": NONEMPTY_RECIPE_INGREDIENT_LIST_SCHEMA,
                 "result": {"type": "string"},
                 "result_item_name": {"type": "string"},
+                "result_item_description": CRAFTED_ITEM_DESCRIPTION_SCHEMA,
                 "result_weight_lb": {"type": "number", "minimum": 0, "description": "Weight in pounds of one finished item; use the established catalog weight when known."},
                 "skill_name": {"type": "string"},
                 "stages": {"type": "array", "items": CRAFTING_STAGE_SCHEMA, "minItems": 1},
@@ -1406,11 +1417,23 @@ NEW_GAME_NPC_EVENT_RESPONSE_SCHEMA: dict[str, Any] = _event_response_schema(
             ),
         },
         "party_status": {"type": "string"},
-
-
-
         "party_combat_style": {"type": "string"},
         "party_skills": STRING_LIST_SCHEMA,
+        "party_equipment": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "category": {"type": "string", "minLength": 1},
+                    "quantity": {"type": "integer", "minimum": 1},
+                    "weight_lb": {"type": "number", "minimum": 0},
+                    "equipment_slot": {"type": "string", "minLength": 1},
+                },
+                "required": ["name", "category", "quantity", "weight_lb", "equipment_slot"],
+                "additionalProperties": False,
+            },
+        },
     },
     [
         "npc_id",
@@ -2433,16 +2456,68 @@ def build_new_game_phase_schema(
         "required": required,
         "additionalProperties": False,
     }
+    setup = setup_packet.get("setup", {})
+    if "starting_items" in phase_properties:
+        items_schema = phase_properties["starting_items"]
+        items_schema["items"]["required"].append("weight_lb")
+        _require_new_game_records(items_schema, [
+            {"source_index": index} for index, item in enumerate(setup.get("starter_items", []))
+            if isinstance(item, dict) and "weight_lb" not in item
+        ])
+    party_ids = setup.get("starting_party_npc_ids", [])
+    if "starting_npcs" in phase_properties:
+        npcs_schema = phase_properties["starting_npcs"]
+        npc_schema = npcs_schema["items"]
+        if party_ids:
+            npc_schema["if"] = {
+                "required": ["npc_id"], "properties": {"npc_id": {"enum": party_ids}},
+            }
+            npc_schema["then"] = {
+                "required": ["party_combat_style", "party_skills", "party_equipment"],
+                "properties": {
+                    "party_combat_style": {"minLength": 1},
+                    "party_skills": {"minItems": 1, "items": {"minLength": 1}},
+                },
+            }
+        else:
+            npc_schema["properties"].pop("party_equipment", None)
+        expected_npcs = []
+        banned_names = _combined_creative_terms(_banned_terms_from_context(setup_packet))
+        for npc in setup["starting_npcs"]:
+            if not isinstance(npc, dict) or not npc.get("npc_id"):
+                continue
+            expected = {"npc_id": npc["npc_id"]}
+            name = str(npc.get("name") or "").strip()
+            if (str(npc.get("description_mode", "suggestion")).casefold() != "exact"
+                    and name and not starting_npc_name_is_role_label(name)
+                    and name == sanitize_english_text_in_data(name)
+                    and not find_banned_creative_terms(name, terms=banned_names)):
+                expected["name"] = name
+            expected_npcs.append(expected)
+        if expected_npcs:
+            npc_schema["properties"]["npc_id"]["enum"] = [npc["npc_id"] for npc in expected_npcs]
+            _require_new_game_records(npcs_schema, expected_npcs)
     if not for_api:
         return schema
-    api_schema = _condense_response_schema_for_api(
+    return _condense_response_schema_for_api(
         schema,
         strip_additional_properties=True,
     )
-    if phase == "starter_inventory":
-        starter_item_schema = api_schema["properties"]["starting_items"]["items"]
-        starter_item_schema.setdefault("required", []).extend(["basic_name", "moveable", "storable", "weight_lb", "carrying_capacity_lb"])
-    return api_schema
+
+
+def _require_new_game_records(schema: dict[str, Any], records: list[dict[str, Any]]) -> None:
+    """Require each referenced setup row to be represented in the local response."""
+    if records:
+        schema["allOf"] = [
+            {
+                "title": ", ".join(f"{field}={value!r}" for field, value in record.items()),
+                "contains": {
+                    "type": "object", "required": list(record),
+                    "properties": {field: {"enum": [value]} for field, value in record.items()},
+                },
+            }
+            for record in records
+        ]
 
 
 def _condense_response_schema_for_api(
@@ -2471,6 +2546,9 @@ def _condense_response_schema_for_api(
         "minLength",
         "maxLength",
         "maxItems",
+        "if",
+        "then",
+        "allOf",
     }
     condensed: dict[str, Any] = {}
     for key, item in value.items():
@@ -2635,7 +2713,7 @@ def _new_game_prompt_packet_for_schema(
         "character": ("character_generation",),
         "skills": ("skill_generation", "skill_limits"),
         "currency_denominations": ("currency_generation",),
-        "starting_npcs": ("events",),
+        "starting_npcs": ("events", "starting_party"),
         "starting_task": ("starting_task",),
     }
     for output_field, requirement_names in field_requirements.items():
@@ -3211,10 +3289,6 @@ class GeminiNarrationService:
                 "google-genai is not installed. Install project requirements first."
             ) from error
 
-        setup_packet = copy.deepcopy(setup_packet)
-        setup_packet["generation_plan"] = _compile_new_game_generation_plan(
-            setup_packet
-        )
         ai_preferences = ai_mode_preferences_from_context_packet(setup_packet)
         merged_data: dict[str, Any] = {}
         approved_inventory = (copy.deepcopy(opening_request.data.get("starting_inventory"))
@@ -3248,9 +3322,8 @@ class GeminiNarrationService:
                            if opening_request is not None else None)
             if saved_phase is not None and "response" in saved_phase:
                 raw_text = saved_phase["response"]
-                _validate_response_contract(raw_text,
-                    build_new_game_phase_schema(setup_packet, phase, for_api=False),
-                    f"saved new-game {phase}")
+                _validate_response_contract(raw_text, saved_phase["validation_schema"],
+                                            f"saved new-game {phase}")
                 merged_data.update(_parse_new_game_phase_object(raw_text, phase))
                 continue
             if saved_phase is None:
@@ -3337,10 +3410,6 @@ class GeminiNarrationService:
                 setup_packet=setup_packet,
                 approved_state=phase_state,
                 request_label=f"new-game {phase}",
-            )
-            _validate_response_contract(
-                raw_text, build_new_game_phase_schema(setup_packet, phase, for_api=False),
-                f"new-game {phase}",
             )
             if opening_request is not None:
                 opening_request.approve_phase(phase, raw_text)
@@ -3699,6 +3768,12 @@ def _project_story_state(context_packet: dict[str, Any]) -> dict[str, Any]:
     inventory = source.get("inventory", {})
     if isinstance(inventory, dict) and inventory.get("container_authority"):
         projected["inventory"] = inventory
+        catalog = source.get("item_catalog", {})
+        if "item_catalog" not in projected and isinstance(catalog, dict) and any(
+            item.get("metadata", {}).get("container", {}).get("contents_initialized") is False
+            for item in inventory["container_authority"]
+        ):
+            projected["item_catalog"] = {"items": catalog.get("items", [])[:24]}
 
     miscellaneous = source.get("miscellaneous")
     if isinstance(miscellaneous, dict):
@@ -3806,6 +3881,7 @@ def _story_prompt_packet(context_packet: dict[str, Any]) -> dict[str, Any]:
         "journal": {"journal"},
         "active_tasks": {"task", "quest"},
         "item_catalog": {"inventory", "crafting", "recipe", "reagent", "combat"},
+        "reagent_discovery": {"reagent"},
         "background_music": {"music"},
         "npc_memory": {"dialogue", "events", "lore"},
         "secret_memory": {"events", "lore"},
@@ -3908,9 +3984,10 @@ def _build_xml_new_game_prompt(setup_packet: dict[str, Any]) -> str:
                 "nonblank field governed by a suggestion mode must become a materially "
                 "different finalized value; do not copy or cosmetically edit it. This "
                 "includes the requested start location, suggestion-mode location names "
-                 "and descriptions, and suggestion-mode NPC names and descriptions. Exact-mode "
-                 "values must remain unchanged. Maintain source_index links and "
-                 "finalized names consistently. "
+                "and descriptions, and suggestion-mode NPC descriptions. Keep supplied NPC "
+                "proper names, nicknames, and callsigns. In Suggestion mode, invent fresh names "
+                "for bare NPC role labels. Exact-mode values must remain unchanged. "
+                "Maintain source_index links and finalized names consistently. "
                 "For any finalized character appearance, location description, item "
                 "description, or NPC public_description, include concise concrete "
                 "visual traits sufficient to depict the subject, using only facts "
@@ -4091,16 +4168,32 @@ def build_gemini_new_game_phase_prompt(
 ) -> str:
     """Builds a focused prompt for one staged new-game generation phase."""
 
-    fields = NEW_GAME_PHASE_FIELDS.get(phase)
-    if fields is None:
+    if phase not in NEW_GAME_PHASE_FIELDS:
         raise ValueError(f"Unknown new-game generation phase: {phase}")
 
     context_packet = copy.deepcopy(setup_packet)
-    context_packet["generation_phase"] = phase
-    context_packet["phase_output_fields"] = list(fields)
-    context_packet["approved_state"] = dict(approved_state or {})
+    setup = context_packet.get("setup", {})
+    for key in ("images", "pronunciation_map", "ai_additional_context"):
+        setup.pop(key, None)
+    if phase != "opening_prose":
+        setup.pop("audio", None)
+    if phase == "world_skeleton":
+        context_packet["audio"] = {
+            key: value for key, value in context_packet.get("audio", {}).items()
+            if key in {"valid_music_tracks", "music_track_context"} and value
+        }
+    fighting = context_packet.get("fighting_contract", {})
+    fighting.pop("rules", None)
+    context_packet.get("creative_ideas", {}).pop("banned_terms", None)
+    context_packet["approved_state"] = {
+        key: value for key, value in (approved_state or {}).items()
+        if phase != "opening_prose" or key not in {
+            "gm_secrets", "known_crafting_items", "known_crafting_recipes",
+        }
+    }
     phase_requirement_keys = {
         "world_skeleton": {
+            "world_summary",
             "world_species",
             "calendar_weather_consistency",
             "calendar_generation",
@@ -4116,6 +4209,7 @@ def build_gemini_new_game_phase_prompt(
             "world_species",
             "timed_events",
             "events",
+            "starting_party",
             "gm_secrets",
             "miscellaneous",
             "bestiary",
@@ -4129,9 +4223,6 @@ def build_gemini_new_game_phase_prompt(
             "magic",
             "combat",
             "ai_invention_policy",
-            "source_index_rule",
-            "category_rule",
-            "storage_rule",
             "inventory_storage",
             "setup_scope_counts",
         },
@@ -4152,6 +4243,8 @@ def build_gemini_new_game_phase_prompt(
             for key, value in requirements.items()
             if key in phase_requirement_keys
         }
+        if not setup.get("starting_party_npc_ids"):
+            context_packet["requirements"].pop("starting_party", None)
     if phase == "opening_prose" and approved_state is not None:
         setup = context_packet.get("setup", {})
         setup_character = setup.get("character", {})
@@ -4159,6 +4252,10 @@ def build_gemini_new_game_phase_prompt(
         opening_species = [approved_character.get("species") or setup_character.get("species")]
         opening_npcs = approved_state.get("starting_npcs", setup.get("starting_npcs")) or []
         opening_species.extend(npc.get("species") for npc in opening_npcs if isinstance(npc, dict))
+        if "starting_npcs" in approved_state:
+            setup.pop("starting_npcs", None)
+        if "starting_items" in approved_state:
+            setup.pop("starter_items", None)
         roster = normalize_world_species(setup.pop("world_species", None))
         profiles = relevant_species_profiles(roster, opening_species)
         opening_requirements = context_packet.setdefault("requirements", {})
@@ -4168,7 +4265,14 @@ def build_gemini_new_game_phase_prompt(
             opening_requirements["world_species"] = SPECIES_PROFILE_RULE
     context_sections = _xml_packet_sections(
         context_packet,
-        excluded_keys={"schema_version", "packet_type"},
+        excluded_keys={
+            "schema_version", "packet_type", "generation_plan", "starting_notes_contract",
+            "starter_inventory_contract", "starting_task_contract", "magic_contract", "stats_contract",
+        } | ({"audio"} if phase == "entities_mechanics" else set()) | ({
+            "fighting_contract", "survival_contract", "starting_wealth_contract",
+            "fields_requiring_ai_invention", "creative_ideas", "character_generation_guidance",
+            "genre_generation_guidance",
+        } if phase == "opening_prose" else set()),
     )
     phase_instructions = {
         "world_skeleton": (
@@ -4182,13 +4286,11 @@ def build_gemini_new_game_phase_prompt(
             "opening prose."
         ),
         "entities_mechanics": (
-            "Create only the starting entities and mechanics using the approved world "
-            "skeleton. Return NPCs, party members, bestiary entries, lore, GM secrets, "
-            "the starting task, character/skill/spell data, starter items, crafting "
-            "knowledge, timed_events for ongoing processes inferred from setup prose, "
-            "and other requested mechanical records. Use the approved "
-            "location names and coordinates; do not create a second geography. "
-            "Return no opening prose or audio cues."
+            "Create the starting entities and mechanics in the configured schema. "
+            "Give every starting item a numeric weight_lb in pounds per quantity unit. "
+            "For each starting party member, fill party_combat_style, party_skills, "
+            "and party_equipment on their starting_npcs record. Use the approved "
+            "location names and coordinates. Return no opening prose or audio cues."
         ),
         "opening_prose": (
             "Write only the player-facing opening scene and its suggested actions and "
@@ -4263,12 +4365,13 @@ def _separate_system_rules(contents: str, config: dict[str, Any]) -> tuple[str, 
 
 
 def _response_contract_errors(raw_text: str, schema: dict[str, Any]) -> list[str]:
-    """Check strict JSON and its shape without normalizing generated proposals."""
+    """Check strict JSON and validate the response contract."""
     try:
         data = json.loads(_strip_json_fence(raw_text),
                           parse_constant=_reject_json_constant, object_pairs_hook=_unique_json_object)
     except (ValueError, TypeError):
         return ["response was not valid JSON (including duplicate keys or non-finite numbers)"]
+    normalize_empty_container_payloads(data)
     errors = _json_schema_shape_errors(data, schema)
     if (isinstance(data, dict) and "introductory_message" in schema.get("properties", {})
             and isinstance(data.get("introductory_message"), str)
@@ -4554,8 +4657,8 @@ def _repair_gemini_suggested_setup_fields(
             "object.\n\n"
             f"Affected JSON paths: {', '.join(paths)}\n"
             "The affected paths are validation targets, not terms to quote or repeat.\n\n"
-            "For a starting_npcs name path, replace a suggestion-mode placeholder with "
-            "a fresh, fitting proper name; only exact-mode names may be preserved. "
+            "For a starting_npcs name path, replace the role label with a fresh, fitting "
+            "proper name. Preserve other NPC names, including nicknames and callsigns. "
             "For starting_npcs profile fields, provide complete player-known values "
             "and keep public_description distinct from player_facing_information.\n\n"
             "JSON to repair:\n"
@@ -4693,7 +4796,7 @@ def _suggested_setup_terms(setup_packet: dict[str, Any]) -> tuple[str, ...]:
             if str(raw_npc.get("description_mode", "suggestion")).casefold() == "exact":
                 continue
             name = str(raw_npc.get("name", "") or "").strip()
-            if name:
+            if name and starting_npc_name_is_role_label(name):
                 terms.append(name)
             description = str(raw_npc.get("description", "") or "").strip()
             if description:
@@ -4734,6 +4837,21 @@ def _new_game_npc_payloads(data: dict[str, Any]) -> list[dict[str, Any]]:
         and event.get("type") == "NpcUpsertedEvent"
         and isinstance(event.get("payload"), dict)
     ]
+
+
+def _new_game_npc_payload_index(
+    payloads: list[dict[str, Any]], requested: dict[str, Any], source_index: int,
+) -> int:
+    npc_id = requested.get("npc_id")
+    if npc_id:
+        return next((index for index, payload in enumerate(payloads)
+                     if payload.get("npc_id") == npc_id), source_index)
+    requested_name = str(requested.get("name") or "").strip().casefold()
+    if requested_name:
+        return next((index for index, payload in enumerate(payloads)
+                     if str(payload.get("name") or payload.get("display_name") or "")
+                     .strip().casefold() == requested_name), source_index)
+    return source_index
 
 
 def _unfinalized_suggested_setup_terms(
@@ -4821,18 +4939,8 @@ def _unfinalized_suggested_setup_terms(
             requested_name = str(requested.get("name", "") or "").strip()
             if not requested_name and not requested_description:
                 continue
-            match = next(
-                (
-                    payload
-                    for payload in npc_payloads
-                    if requested_name
-                    and str(
-                        payload.get("name") or payload.get("display_name") or ""
-                    ).strip().casefold()
-                    == requested_name.casefold()
-                ),
-                npc_payloads[source_index] if source_index < len(npc_payloads) else None,
-            )
+            index = _new_game_npc_payload_index(npc_payloads, requested, source_index)
+            match = npc_payloads[index] if index < len(npc_payloads) else None
             finalized_name = (
                 str(
                     match.get("name") or match.get("display_name") or ""
@@ -4840,8 +4948,9 @@ def _unfinalized_suggested_setup_terms(
                 if isinstance(match, dict)
                 else ""
             )
-            if requested_name and (
+            if starting_npc_name_is_role_label(requested_name) and (
                 not finalized_name
+                or starting_npc_name_is_role_label(finalized_name)
                 or _suggestion_text_is_unchanged(requested_name, finalized_name)
             ):
                 unresolved.append(requested_name)
@@ -4997,21 +5106,9 @@ def _unfinalized_suggested_setup_paths(
             if str(requested.get("description_mode", "suggestion")).casefold() == "exact":
                 continue
             requested_description = str(requested.get("description", "") or "").strip()
-            if not requested_description:
-                continue
             requested_name = str(requested.get("name", "") or "").strip()
-            match = next(
-                (
-                    payload
-                    for payload in npc_payloads
-                    if requested_name
-                    and str(
-                        payload.get("name") or payload.get("display_name") or ""
-                    ).strip().casefold()
-                    == requested_name.casefold()
-                ),
-                npc_payloads[source_index] if source_index < len(npc_payloads) else None,
-            )
+            index = _new_game_npc_payload_index(npc_payloads, requested, source_index)
+            match = npc_payloads[index] if index < len(npc_payloads) else None
             finalized_name = (
                 str(
                     match.get("name") or match.get("display_name") or ""
@@ -5019,11 +5116,12 @@ def _unfinalized_suggested_setup_paths(
                 if isinstance(match, dict)
                 else ""
             )
-            if requested_name and (
+            if starting_npc_name_is_role_label(requested_name) and (
                 not finalized_name
+                or starting_npc_name_is_role_label(finalized_name)
                 or _suggestion_text_is_unchanged(requested_name, finalized_name)
             ):
-                paths.append(f"starting_npcs[{source_index}].name")
+                paths.append(f"starting_npcs[{index}].name")
             finalized_description = (
                 str(match.get("public_description", "") or "").strip()
                 if isinstance(match, dict)
@@ -5037,7 +5135,7 @@ def _unfinalized_suggested_setup_paths(
                 )
             ):
                 paths.append(
-                    f"starting_npcs[{source_index}].public_description"
+                    f"starting_npcs[{index}].public_description"
                 )
 
     raw_magic = setup.get("magic", {})
@@ -6836,6 +6934,7 @@ def parse_gemini_story_response(
         )
 
     data = _sanitize_gemini_creative_terms(data, "story response")
+    normalize_empty_container_payloads(data)
     guarded_raw_text = json.dumps(data, ensure_ascii=False)
 
     actions = (context_packet or {}).get("player_actions", [])
@@ -6881,6 +6980,8 @@ def parse_gemini_story_response(
         response_label="story response",
     )
     suggested_events = turn_events(suggested_events, actions, (context_packet or {}).get("inactive_actions", {}))
+    if not data.get("out_of_game"):
+        complete_empty_opening(suggested_events, context_packet or {}, response_text)
     suggested_events, sound_effect_cues = _extract_narration_sound_effect_cues(
         suggested_events,
         response_text,
@@ -7231,65 +7332,6 @@ def _notify_new_game_progress(callback: Any, phase: str) -> None:
 
     if callable(callback):
         callback(phase)
-
-
-def _compile_new_game_generation_plan(setup_packet: dict[str, Any]) -> dict[str, Any]:
-    """Compiles deterministic constraints shared by every generation phase."""
-
-    setup = setup_packet.get("setup", {})
-    if not isinstance(setup, dict):
-        setup = {}
-    raw_locations = setup.get("starting_locations", [])
-    exact_locations = []
-    if isinstance(raw_locations, list):
-        exact_locations = [
-            {
-                "name": str(location.get("name", "")).strip(),
-                "description": str(location.get("description", "")).strip(),
-                "location_mode": str(location.get("location_mode", "suggestion")),
-            }
-            for location in raw_locations
-            if isinstance(location, dict)
-            and str(location.get("name", "")).strip()
-            and str(location.get("location_mode", "suggestion")).casefold() == "exact"
-        ]
-    raw_npcs = setup.get("starting_npcs", [])
-    starting_npc_ids = [
-        str(npc.get("npc_id", "")).strip()
-        for npc in raw_npcs
-        if isinstance(raw_npcs, list)
-        and isinstance(npc, dict)
-        and str(npc.get("npc_id", "")).strip()
-    ] if isinstance(raw_npcs, list) else []
-    return {
-        "phase_order": [
-            "setup_compilation",
-            "world_skeleton",
-            "entities_mechanics",
-            "opening_prose",
-            "targeted_repairs",
-            "final_commit",
-        ],
-        "banned_terms": list(_banned_terms_from_context(setup_packet)),
-        "exact_start_location": (
-            str(setup.get("start_location", "")).strip()
-            if str(setup.get("start_location_mode", "suggestion")).casefold() == "exact"
-            else ""
-        ),
-        "exact_starting_locations": exact_locations,
-        "starting_npc_ids": starting_npc_ids,
-        "authoritative_sections": [
-            "setup.character",
-            "setup.starting_locations",
-            "setup.starting_npcs",
-            "setup.starting_items",
-            "setup.magic",
-            "setup.fighting",
-            "setup.survival",
-            "setup.calendar",
-            "setup.currency_denominations",
-        ],
-    }
 
 
 def _parse_new_game_phase_object(raw_text: str, phase: str) -> dict[str, Any]:
@@ -8131,6 +8173,22 @@ def parse_gemini_new_game_response(
         setup,
         locations,
     )
+    party_inventory_events = []
+    for event in suggested_events:
+        if event.get("type") != "NpcUpsertedEvent" or not isinstance(event.get("payload"), dict):
+            continue
+        payload = event["payload"]
+        equipment = payload.pop("party_equipment", None)
+        if payload.get("party_member") is True and isinstance(equipment, list):
+            party_inventory_events.extend(
+                {
+                    "type": "InventoryItemAddedEvent",
+                    "payload": {**item, "owner_npc_id": payload["npc_id"], "equipped": True},
+                }
+                for item in equipment
+                if isinstance(item, dict) and payload.get("npc_id")
+            )
+    suggested_events.extend(party_inventory_events)
     suggested_events = _filter_audio_events_for_catalogs(
         suggested_events,
         setup_packet,
@@ -8255,13 +8313,21 @@ def _synchronize_starting_npc_event_identity(
         and int(location.get("source_index", -1)) >= 0
     }
     synchronized = list(events)
+    events_by_id = {
+        str(events[index]["payload"].get("npc_id", "")).strip(): index
+        for index in npc_event_indexes
+    }
+    use_exact_ids = all(
+        isinstance(npc, dict) and str(npc.get("npc_id", "")).strip() in events_by_id
+        for npc in raw_npcs
+    )
     for source_index, raw_npc in enumerate(raw_npcs):
         if source_index >= len(npc_event_indexes) or not isinstance(raw_npc, dict):
             continue
         npc_id = str(raw_npc.get("npc_id", "")).strip()
         if not npc_id:
             continue
-        event_index = npc_event_indexes[source_index]
+        event_index = events_by_id[npc_id] if use_exact_ids else npc_event_indexes[source_index]
         event = dict(synchronized[event_index])
         payload = dict(event.get("payload", {}))
         payload["npc_id"] = npc_id
@@ -8817,6 +8883,7 @@ def _parse_new_game_crafting_recipes(raw_recipes: Any) -> list[dict[str, Any]]:
                     raw_recipe.get("result_item_name", result)
                 ).strip()
                 or result,
+                "result_item_description": str(raw_recipe.get("result_item_description") or "").strip(),
                 "skill_name": str(
                     raw_recipe.get("skill_name", "Crafting")
                 ).strip()
@@ -9073,6 +9140,11 @@ def _json_schema_shape_errors(
         return [f"{path} expected {_format_json_schema_type(schema_type)}"]
 
     if isinstance(value, dict):
+        condition = schema.get("if")
+        consequence = schema.get("then")
+        if isinstance(condition, dict) and isinstance(consequence, dict):
+            if not _json_schema_shape_errors(value, condition, path):
+                errors.extend(_json_schema_shape_errors(value, consequence, path))
         enum = schema.get("enum")
 
         if isinstance(enum, list) and value not in enum:
@@ -9112,6 +9184,12 @@ def _json_schema_shape_errors(
                     )
 
     if isinstance(value, list):
+        for clause in schema.get("allOf", []):
+            required_item = clause.get("contains")
+            if isinstance(required_item, dict) and not any(
+                not _json_schema_shape_errors(item, required_item) for item in value
+            ):
+                errors.append(f"{path} missing an item matching {clause.get('title', 'the required shape')}")
         min_items = schema.get("minItems")
         max_items = schema.get("maxItems")
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ai_adventure.bundled_images import adventure_image_genre
+from ai_adventure.bundled_images import adventure_genre_label
 from ai_adventure.timed_events import TIMED_EVENT_RULE
 from ai_adventure.skills.books import SKILL_BOOK_RULE
 from ai_adventure.deadlines import DEADLINE_RULE
@@ -32,6 +32,7 @@ from ai_adventure.audio.catalog import (
     music_track_context,
 )
 from ai_adventure.context.creative_ideas import CreativeIdeasLibrary
+from ai_adventure.context.reagent_examples import REAGENT_DISCOVERY_RULE, reagent_search_context
 from ai_adventure.context.models import ContextLibrary
 from ai_adventure.context.naming import GENERIC_PROPER_NOUN_PLACEHOLDER_RULE
 from ai_adventure.context.reference_loader import ContextReferenceLoader
@@ -275,6 +276,7 @@ class AiContextBuilder:
         merchant: dict[str, Any] | None = None,
         out_of_game_correction: bool = False,
         mechanical_events: list[dict[str, Any]] | None = None,
+        reagent_search_actions: list[str] | None = None,
     ) -> dict[str, Any]:
         """
         Builds the context packet for one story turn.
@@ -299,6 +301,7 @@ class AiContextBuilder:
             mechanical_events: Recent saved event-application results for audits.
             planner_context_tags: Validated tags selected by the pre-narration
                 planner. ``None`` falls back to keyword inference.
+            reagent_search_actions: Active in-world actions eligible for discovery.
 
         Returns:
             JSON-serializable context packet.
@@ -313,6 +316,14 @@ class AiContextBuilder:
             inferred_tags.copy() if planner_context_tags is None
             else _normalize_planner_context_tags(planner_context_tags)
         )
+        reagent_search = None
+        if clean_conversation_mode == "live_game":
+            reagent_search = reagent_search_context(
+                state, [clean_command] if reagent_search_actions is None else reagent_search_actions,
+                planner_selected_reagent="reagent" in selected_tags,
+            )
+            if reagent_search is not None:
+                selected_tags.add("reagent")
         if re.search(r"\b(?:learn\w*|train\w*|practic\w*|study|studying|instruction|lesson)\b",
                      clean_command, re.IGNORECASE):
             selected_tags.add("skill")
@@ -517,6 +528,8 @@ class AiContextBuilder:
                     "pronouns": _compact_text(state.player.pronouns),
                     "species": _compact_text(state.player.species),
                     "age": state.player.age,
+                    "height_cm": state.player.height_cm,
+                    "weight_lb": state.player.weight_lb,
                     "appearance": _compact_text(state.player.appearance),
                     "backstory": _compact_text(state.player.backstory),
                     "condition": _compact_text(
@@ -639,7 +652,7 @@ class AiContextBuilder:
                     ),
                 },
                 "world_profile": {
-                    "image_genre": adventure_image_genre(state.settings.values.get),
+                    "image_genre": adventure_genre_label(state.settings.values.get),
                     "image_style": state.settings.values.get("images.style", ""),
                     "summary": _compact_text(state.settings.values.get("world.summary", "")),
                     "genre": _compact_text(
@@ -871,6 +884,8 @@ class AiContextBuilder:
                             "purpose/effect, expected strength or outcome, onset, "
                             "duration, and important use conditions; say unknown or "
                             "not applicable when a detail is not established. "
+                            "Use result_item_description for a short inventory description "
+                            "of the finished item itself. Keep process details in recipe notes. "
                             "state.alchemy.known_reagents stores crafting knowledge, "
                             "but item_catalog categories decide whether an item can "
                             "be chosen as a recipe ingredient."
@@ -1586,6 +1601,14 @@ class AiContextBuilder:
             if isinstance(state_packet, dict):
                 state_packet.pop("bestiary", None)
         packet["state"]["survival"] = {"enabled": state.settings.values.get("survival.enabled") is True}
+        if reagent_search is not None:
+            site, reagent_examples = reagent_search
+            packet["response_contract"]["reagent_discovery"] = REAGENT_DISCOVERY_RULE
+            if site is not None:
+                packet["state"]["scene"]["terrain"] = _compact_text(site.terrain)
+                packet["state"]["scene"]["location_description"] = _compact_text(site.description)
+            if reagent_examples:
+                packet["reagent_examples"] = reagent_examples
         if packet["state"]["survival"]["enabled"]:
             packet["state"]["survival"].update({meter: getattr(state.player, meter) for meter in SURVIVAL_METERS})
             packet["state"]["survival"]["roll_modifier"] = survival_roll_modifier(packet["state"]["survival"], enabled=True)

@@ -8,7 +8,7 @@ from PIL import Image
 
 from ai_adventure.bundled_images import (
     bundled_image_catalog, resolve_bundled_image, valid_default_image,
-    bundled_image_prompt_context,
+    bundled_image_prompt_context, matching_bundled_image,
 )
 from ai_adventure.ai.gemini_service import (
     build_gemini_new_game_prompt, build_gemini_story_prompt,
@@ -110,6 +110,30 @@ class BundledImageTests(unittest.TestCase):
         repo.set_setting("images.style", "digital_art")
         self.assertIsNone(repo.get_visual_asset("location", location_id))
         self.assertIsNone(repo.get_visual_asset("inventory", item_id))
+
+    def test_sci_fi_genre_aliases_and_style_only_skill_icons(self):
+        style_only = "skills/art_styles/digital_art/first_aid.png"
+        sci_fi = "skills/game_genres/sci-fi/art_styles/digital_art/first_aid.png"
+        legacy = "locations/game_genres/science_fiction/art_styles/digital_art/station.png"
+        for relative in (style_only, sci_fi, legacy):
+            path = self.art / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (16, 16)).save(path)
+
+        for genre in ("Sci-Fi", "Science Fiction", "Cyberpunk, RPG, Science fiction"):
+            with self.subTest(genre=genre):
+                catalog = bundled_image_catalog(genre=genre)
+                self.assertIn(legacy, catalog["locations"])
+                self.assertEqual(matching_bundled_image("skills", "First Aid", genre=genre,
+                                                       style="digital_art"), sci_fi)
+        for genre in ("Fantasy", ""):
+            self.assertEqual(matching_bundled_image("skills", "First Aid", genre=genre,
+                                                   style="digital_art"), style_only)
+        self.assertEqual(matching_bundled_image("skills", "First Aid", genre="Sci-Fi",
+                                               style="watercolor", default=style_only), "")
+        self.assertEqual(valid_default_image(style_only, "skills"), style_only)
+        self.assertEqual(normalize_new_game_setup({"specified_genre": "RPG, Science Fiction"})["specified_genre"],
+                         "RPG, Sci-Fi")
 
     def test_runtime_item_skill_and_crafting_selection_survives_reopen(self):
         repo = SaveRepository.create_new_save(self.root / "saves", "Bundled")

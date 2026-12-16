@@ -16,6 +16,30 @@ from ai_adventure.calendar_system import build_calendar_snapshot
 
 
 class AlchemySystemTests(unittest.TestCase):
+    def test_legacy_result_notes_are_replaced_and_waiting_does_not_repeat_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repository = SaveRepository.create_new_save(Path(directory), "Legacy crafting")
+            notes = "Purpose: Produce yarn. Duration: 30 minutes."
+            repository.add_crafting_recipe(
+                name="Spin Linen", ingredients=[], result="Linen Yarn", notes=notes,
+                stages=[{"kind": "passive", "duration_minutes": 30}],
+            )
+            recipe = repository.list_crafting_recipes()[0]
+            repository.add_inventory_item("Linen Yarn", "Material", 1, notes,
+                                          metadata={"item_uuid": recipe["result_item_uuid"]})
+            repository.capture_message_snapshot("before-crafting")
+            self.assertEqual(repository.craft_recipe(recipe["id"])["status"], "passive")
+            self.assertFalse(repository.has_message_snapshot("before-crafting"))
+            self.assertEqual(repository.craft_recipe(recipe["id"])["status"], "passive")
+            self.assertEqual(len(repository.list_history(kinds=("crafting_update",))), 1)
+
+            self.assertEqual(repository.craft_recipe(recipe["id"], until_done=True)["status"], "completed")
+            self.assertEqual(len(repository.list_history(kinds=("crafting_update",))), 2)
+            yarn = next(item for item in repository.list_inventory_items() if item["name"] == "Linen Yarn")
+            self.assertEqual(yarn["quantity"], 2)
+            self.assertEqual(yarn["description"], "Crafted Linen Yarn.")
+            self.assertEqual(repository.list_crafting_recipes()[0]["notes"], notes)
+
     def test_saved_work_reports_increasing_progress_and_remaining_estimates(self):
         with tempfile.TemporaryDirectory() as directory:
             repository = SaveRepository.create_new_save(Path(directory), "Progress")

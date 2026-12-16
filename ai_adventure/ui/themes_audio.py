@@ -136,23 +136,25 @@ def apply_application_theme(
     clean_theme = _normalize_theme_name(theme)
     # Qt's stylesheet repolish resolves widget fonts from the application font.
     # Set it first, or existing styled widgets retain the previous selection.
-    _apply_application_font(app, appearance)
+    font_changed = _apply_application_font(app, appearance)
 
     if clean_theme == "Dark":
-        app.setPalette(_dark_theme_palette())
-        app.setStyleSheet(_dark_theme_stylesheet())
-    elif clean_theme == "Light":
-        app.setPalette(_light_theme_palette())
-        app.setStyleSheet(_light_theme_stylesheet())
+        palette = _dark_theme_palette()
+        stylesheet = _dark_theme_stylesheet()
     else:
-        app.setPalette(_light_theme_palette())
-        app.setStyleSheet(_light_theme_stylesheet())
+        palette = _light_theme_palette()
+        stylesheet = _light_theme_stylesheet()
+
+    if app.palette() != palette:
+        app.setPalette(palette)
+    if font_changed or app.styleSheet() != stylesheet:
+        app.setStyleSheet(stylesheet)
 
 
 def _apply_application_font(
     app: QApplication,
     appearance: dict[str, Any] | None,
-) -> None:
+) -> bool:
     """Applies a user font while retaining a reliable system-default reset."""
 
     base_family = app.property("ai_adventure_base_font_family")
@@ -168,9 +170,12 @@ def _apply_application_font(
     font = QFont()
     font.setFamily(clean_appearance["font_family"] or base_family)
     font.setPointSize(int(clean_appearance["font_size"]))
-    app.setFont(font)
+    font_changed = app.font() != font
+    if font_changed:
+        app.setFont(font)
     app.setProperty("ai_adventure_ui_font_family", clean_appearance["font_family"])
     app.setProperty("ai_adventure_ui_font_size", int(clean_appearance["font_size"]))
+    return font_changed
 
 
 def _active_ui_font_scale() -> float:

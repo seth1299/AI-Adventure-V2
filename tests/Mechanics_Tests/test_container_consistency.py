@@ -75,6 +75,57 @@ class ContainerConsistencyTests(unittest.TestCase):
         self.assertFalse(unknown["contents_initialized"])
         self.assertTrue(empty["contents_initialized"])
 
+    def test_empty_creation_placeholder_does_not_trigger_a_contract_retry(self):
+        for placeholder in (None, [], {}):
+            with self.subTest(placeholder=placeholder):
+                metadata = normalize_item_metadata({"item_type": "Container"})["container"]
+                metadata.pop("contents_initialized")
+                metadata["contents"] = placeholder
+                response = corrected_response()
+                response["response"] = "You pick up an empty canvas bag."
+                response["events"][:2] = [{"type": "InventoryItemAddedEvent", "payload": {
+                    "item_type": "Container", "item_name": "Canvas Bag", "basic_name": "Bag",
+                    "description": "A canvas bag.", "amount": 1, "value_base_units": 1,
+                    "quantity_unit": "each", "storage_location": "actively_carried",
+                    "moveable": True, "storable": True, "weight_lb": 1, "carrying_capacity_lb": 8,
+                    "container": metadata,
+                }}]
+                packet = StoryTurnService.build_context_packet(self.repository, "Pick up the empty canvas bag.")
+                result, client = self.generate([response], packet=packet)
+                self.assertEqual(client.interactions.create.call_count, 1)
+                self.assertEqual(result.suggested_events[0]["payload"]["container"]["contents"],
+                                 {"currency_base_units": 0, "items": []})
+
+    def test_empty_saved_container_opening_can_omit_its_manifest(self):
+        response = corrected_response()
+        response["response"] = "You open the satchel. It is empty."
+        response["events"].pop(1)
+        response["events"][0]["payload"]["contents"] = None
+        packet = StoryTurnService.build_context_packet(self.repository, "Open the Silver-Trimmed Satchel.")
+        result, client = self.generate([response], packet=packet)
+        self.assertEqual(client.interactions.create.call_count, 1)
+        StoryTurnService.commit_response(self.repository, result, message_id="empty-opening")
+        satchel = next(item for item in self.repository.list_inventory_items() if item["name"] == "Silver-Trimmed Satchel")
+        state = satchel["metadata"]["container"]
+        self.assertTrue(state["is_open"] and state["contents_initialized"] and state["contents_known"])
+        self.assertEqual(state["contents"], {"currency_base_units": 0, "items": []})
+
+    def test_catalog_is_available_for_unknown_contents_without_inventory_tag(self):
+        self.repository.upsert_item_catalog_entry(name="Folded Note", category="Document", description="Plain paper.")
+        packet = StoryTurnService.build_context_packet(self.repository, "Open the Silver-Trimmed Satchel.", planner_context_tags=["character"])
+        prompt = build_gemini_story_prompt(packet)
+        self.assertIn("Consult state.item_catalog.items", prompt)
+        self.assertIn("Folded Note", prompt)
+
+    def test_empty_placeholder_cannot_hide_items_in_a_saved_manifest(self):
+        self.repository.add_inventory_item("Coin Case", "Container", 1, "A small case.", metadata={
+            "container": {"contents": {"currency_base_units": 0, "items": [content_item("Folded Note")]}}
+        })
+        packet = StoryTurnService.build_context_packet(self.repository, "Open the Coin Case.")
+        opening = [{"type": "ContainerOpenedEvent", "payload": {"container_name": "Coin Case"}}]
+        self.assertTrue(container_event_issues(opening, packet, narrative_text="You open the case. It's empty."))
+        self.assertFalse(container_event_issues(opening, packet, narrative_text="You open the case and see a folded note."))
+
     def test_original_failure_is_repaired_before_any_commit(self):
         result, client = self.generate([broken_response(), corrected_response()])
         self.assertEqual(client.interactions.create.call_count, 2)

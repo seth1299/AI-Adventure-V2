@@ -49,13 +49,19 @@ class InventoryCapacityTests(unittest.TestCase):
         dest = next((str(item['id']) for item in self.repo.list_inventory_items() if item['name'] == destination), destination)
         self.repo.move_inventory_item(str(self.item(name)['id']), dest)
 
-    def test_carried_container_adds_bonus_and_ground_contents_remain_accessible(self):
+    def test_equipped_container_exempts_cargo_and_ground_contents_remain_accessible(self):
         self.repo.modify_inventory_item(target_name="Ingots", quantity=3)
         self.move("Ingots", "Pack")
         self.move("Pack", "actively_carried")
         load = self.repo.inventory_load()
-        self.assertEqual((load['weight_lb'], load['capacity_lb']), (32, 80))
+        self.assertEqual((load['weight_lb'], load['capacity_lb']), (32, 50))
+        self.repo.set_player_equipment({"Main Hand": "Pack"})
+        self.repo = SaveRepository(self.repo.db_path)
+        load = self.repo.inventory_load()
+        self.assertEqual((load['weight_lb'], load['capacity_lb'], load['equipped_cargo_weight_lb']), (2, 50, 30))
+        self.assertEqual(self.repo.get_player_equipment()["Main Hand"], "Pack")
         self.move("Pack", "Store")
+        self.assertEqual(self.repo.get_player_equipment()["Main Hand"], "")
         self.assertEqual((self.repo.inventory_load()['weight_lb'], self.repo.inventory_load()['capacity_lb']), (0, 50))
         self.assertTrue(self.repo.inventory_access()[str(self.item('Ingots')['id'])]['available'])
         self.repo.set_state_value('location', 'Road')
@@ -130,12 +136,34 @@ class InventoryCapacityTests(unittest.TestCase):
         self.assertEqual(self.repo.inventory_load()['weight_lb'], 20)
         self.assertEqual(self.repo.inventory_load()['cargo'][wagon_id]['weight_lb'], 10)
 
-    def test_nested_container_bonus_cannot_multiply_capacity(self):
+        screen = InventoryScreen(playtesting_tools=True)
+        self.addCleanup(screen.close)
+        screen.set_repository(self.repo)
+        titles = {
+            panel.location: [button.text().splitlines()[0] for button in panel.item_buttons]
+            for panel in screen.location_panels
+        }
+        self.assertIn('Ingots (x3)', titles['Store'])
+        self.assertIn('Ingots', titles['Wagon'])
+        self.assertIn('Ingots (x2)', titles['actively_carried'])
+
+        wagon_panel = next(panel for panel in screen.location_panels if panel.location == 'Wagon')
+        self.assertEqual(wagon_panel.item_checkboxes[moved['id']].accessibleName(), 'Select Ingots for moving')
+        wagon_panel.item_buttons[0].click()
+        self.assertEqual(screen._item_detail_dialogs[moved['id']].windowTitle(), 'Ingots')
+        self.assertEqual(screen.item_name_input.text(), 'Ingots')
+        screen._save_playtesting_item()
+        self.assertEqual(self.item('Ingots (split stack)')['id'], moved['id'])
+
+    def test_nested_container_weight_counts_toward_outer_cargo_limit(self):
         self.repo.add_inventory_item('Small Bag', 'Container', 1, 'A bag.', metadata=cargo('Small Bag', capacity=10))
         self.move('Small Bag', 'Pack')
         self.move('Pack', 'actively_carried')
+        self.repo.set_player_equipment({'Off Hand': 'Pack'})
         load = self.repo.inventory_load()
-        self.assertEqual((load['weight_lb'], load['container_bonus_lb']), (4, 30))
+        self.assertEqual((load['weight_lb'], load['equipped_cargo_weight_lb']), (2, 2))
+        self.assertEqual(load['cargo'][self.item('Pack')['id']]['weight_lb'], 2)
+        self.assertFalse(load['cargo'][self.item('Small Bag')['id']]['equipped'])
 
     def test_add_and_quantity_modify_over_capacity_roll_back_catalog_and_inventory(self):
         before = self.repo.list_inventory_items()
@@ -194,21 +222,28 @@ class InventoryCapacityTests(unittest.TestCase):
         self.move('Ingots', 'Store')
         self.assertEqual(self.repo.inventory_load()['weight_lb'], 0)
 
-    def test_removing_bonus_cannot_leave_loose_carried_weight_over_capacity(self):
-        self.move('Pack', 'actively_carried')
-        self.move('Ingots', 'actively_carried')
+    def test_unequip_and_unpack_cannot_increase_overage(self):
+        self.repo.modify_inventory_item(target_name='Ingots', quantity=3)
+        self.move('Ingots', 'Pack')
+        self.repo.add_inventory_item('Stone', 'Material', 1, 'A stone.', metadata={'weight_lb': 40})
+        self.repo.set_player_equipment({'Main Hand': 'Pack'})
         before = self.repo.list_inventory_items()
         with self.assertRaisesRegex(ValueError, 'capacity exceeded'):
-            self.move('Pack', 'Store')
+            self.repo.set_player_equipment({})
+        with self.assertRaisesRegex(ValueError, 'capacity exceeded'):
+            self.move('Ingots', 'actively_carried')
+        self.assertNotIn('actively_carried', [destination for _, destination in
+                         self.repo.inventory_batch_move_destinations([self.item('Ingots')['id']])])
         self.assertEqual(before, self.repo.list_inventory_items())
+        self.assertEqual(self.repo.get_player_equipment()['Main Hand'], 'Pack')
         self.move('Ingots', 'Wagon')
-        self.move('Pack', 'Store')
+        self.repo.set_player_equipment({})
 
     def test_new_game_validates_complete_load_and_custom_base_capacity(self):
-        items = [{'name': 'Load', 'category': 'Material', 'quantity': 1, 'description': 'A load.', 'weight_lb': 60}, cargo('Travel Pack', location='actively_carried')]
+        items = [{'name': 'Load', 'category': 'Material', 'quantity': 1, 'description': 'A load.', 'weight_lb': 53}, cargo('Travel Pack', location='actively_carried')]
         repo = SaveRepository.create_new_save(self.repo.db_path.parent, 'Custom', setup={'skill_preset': 'beginner', 'starter_items': items})
         self.assertEqual(repo.player_carrying_capacity_lb(), 55)
-        self.assertEqual((repo.inventory_load()['weight_lb'], repo.inventory_load()['capacity_lb']), (62, 85))
+        self.assertEqual((repo.inventory_load()['weight_lb'], repo.inventory_load()['capacity_lb']), (55, 55))
 
     def test_taking_multiple_stacks_preflights_cumulative_capacity_and_currency(self):
         self.repo.modify_inventory_item(target_name='Ingots', quantity=3)
@@ -224,12 +259,13 @@ class InventoryCapacityTests(unittest.TestCase):
             {'state': {'inventory': {'items': before, 'container_authority': before, 'container_items': before, 'carrying': self.repo.inventory_load()}, 'world': {'location': 'Store'}, 'travel': {'locations': self.repo.get_travel_locations()}}})
         self.assertTrue(any('capacity exceeded' in issue for issue in issues))
 
-    def test_taking_bag_and_heavy_cargo_succeeds_regardless_of_manifest_order(self):
+    def test_taking_unequipped_bag_does_not_make_room_for_heavy_cargo(self):
         self.move('Ingots', 'Wagon')
         self.move('Pack', 'Wagon')
         result = EventApplier(self.repo).apply_event({'type': 'ContainerContentsTakenEvent', 'payload': {'container_name': 'Wagon'}})
-        self.assertEqual(result.status, 'applied')
-        self.assertEqual((self.repo.inventory_load()['weight_lb'], self.repo.inventory_load()['capacity_lb']), (62, 80))
+        self.assertNotEqual(result.status, 'applied')
+        self.assertIn('capacity exceeded', result.message)
+        self.assertEqual((self.repo.inventory_load()['weight_lb'], self.repo.inventory_load()['capacity_lb']), (0, 50))
 
     def test_model_preflight_rejects_additions_and_quantity_changes(self):
         items = self.repo.list_inventory_items()
@@ -254,7 +290,7 @@ class InventoryCapacityTests(unittest.TestCase):
                 for child in value: definitions(child)
         definitions(schema)
         rules = Path(__file__).resolve().parents[2] / 'ai_adventure/data/context/default_rules.json'
-        self.assertIn(CONTAINER_FLOW_RULE, json.dumps(json.loads(rules.read_text(encoding='utf-8'))))
+        self.assertIn(json.dumps(CONTAINER_FLOW_RULE), json.dumps(json.loads(rules.read_text(encoding='utf-8'))))
 
     def test_gui_summary_details_and_authored_weights_roundtrip(self):
         screen = InventoryScreen(playtesting_tools=True)

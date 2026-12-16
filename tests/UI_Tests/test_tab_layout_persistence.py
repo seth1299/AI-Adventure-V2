@@ -7,8 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel
 
 from ai_adventure.persistence.save_repository import SaveRepository
 from ai_adventure.ui.game_shell import GameShell
@@ -154,6 +155,46 @@ shell.close()
         fresh._detached_windows["notes"].close()
         self.assertGreaterEqual(fresh._tab_index_for_key("notes"), 0)
         self.assertNotIn("notes", self.repo.get_setting("ui.tab_layout")["detached_tabs"])
+
+    def test_drag_shows_a_floating_preview_and_only_detaches_on_outside_release(self):
+        shell = self.shell
+        shell.resize(1500, 740)
+        shell.show()
+        self.app.processEvents()
+        bar = shell.tab_bar
+        start = bar.tabRect(shell._tab_index_for_key("inventory")).center()
+        outside = QPoint(start.x(), bar.height() + 35)
+
+        QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(bar, outside)
+        preview = bar._detach_preview
+        self.assertIsNotNone(preview)
+        self.assertTrue(preview.isVisible())
+        labels = preview.findChildren(QLabel)
+        self.assertEqual(labels[0].text(), "Inventory")
+        self.assertTrue(any(not label.pixmap().isNull() for label in labels))
+        self.assertEqual(labels[-1].text(), "Release to open in a new window")
+        self.assertIs(shell.tabs.currentWidget(), shell.inventory_screen)
+        self.assertNotIn("inventory", shell._detached_windows)
+
+        first_position = preview.pos()
+        farther = outside + QPoint(0, 30)
+        QTest.mouseMove(bar, farther)
+        self.assertIs(bar._detach_preview, preview)
+        self.assertEqual(preview.pos() - first_position, QPoint(0, 30))
+
+        QTest.mouseMove(bar, start)
+        self.assertFalse(preview.isVisible())
+        QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=start)
+        self.assertIsNone(bar._detach_preview)
+        self.assertNotIn("inventory", shell._detached_windows)
+
+        QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(bar, farther)
+        self.assertTrue(bar._detach_preview.isVisible())
+        QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=farther)
+        self.assertIsNone(bar._detach_preview)
+        self.assertIs(shell._detached_windows["inventory"].centralWidget(), shell.inventory_screen)
 
     def test_story_regeneration_preserves_current_layout(self):
         self.repo.capture_message_snapshot("before_layout_change")

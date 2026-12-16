@@ -15,6 +15,7 @@ from ai_adventure.items import item_is_valid_for_slot
 from ai_adventure.locations import normalize_known_location
 from ai_adventure.persistence.save_repository import SaveRepository
 from ai_adventure.ui.screens.character import CharacterScreen
+from ai_adventure.ui.screens.inventory import InventoryScreen
 from ai_adventure.ui.screens.travel import TravelScreen
 from ai_adventure.ui.new_game_form_helpers import _append_starting_location_table_row, _starting_locations_from_table
 from ai_adventure.ui.table_helpers import _AppTableWidget
@@ -49,22 +50,41 @@ class EquipmentLocationScopeTests(unittest.TestCase):
         self.repo.set_player_equipment({"Main Hand": "Rations"})
         self.assertNotIn("Rations", self.repo.get_player_equipment().values())
 
-    def test_character_scroll_and_capacity_summary_and_dropdowns(self):
+    def test_character_scroll_and_inventory_equipment_dropdowns(self):
         screen = CharacterScreen()
         self.addCleanup(screen.close)
         screen.set_repository(self.repo)
         screen.resize(800, 500)
         screen.show()
         self.app.processEvents()
-        combo = screen.equipment_combos["Main Hand"]
+        inventory = InventoryScreen()
+        self.addCleanup(inventory.close)
+        inventory.set_repository(self.repo)
+        combo = inventory.equipment_combos["Main Hand"]
         self.assertNotIn("Rations", [combo.itemText(i) for i in range(combo.count())])
         self.assertGreater(screen.sheet_scroll.verticalScrollBar().maximum(), 0)
         self.assertGreaterEqual(screen.profile_backstory_display.viewport().height(),
                                 screen.profile_backstory_display.document().size().height())
-        self.assertIn("carried bags 20 lb", screen.carrying_summary_label.text())
+        self.assertIn("2 / 50 lb", inventory.carrying_label.text())
         before = self.repo.inventory_load()
         self.repo.set_player_equipment({"Back": "Backpack"})
         self.assertEqual(before["capacity_lb"], self.repo.inventory_load()["capacity_lb"])
+
+    def test_belt_equips_only_attachable_gear_and_shares_one_slot(self):
+        self.repo.add_inventory_item("Tool Belt", "Equipment", 1, "A belt with pockets.")
+        self.repo.add_inventory_item("Lantern", "Tool", 1, "A lantern with a carabiner.")
+        inventory = InventoryScreen()
+        self.addCleanup(inventory.close)
+        inventory.set_repository(self.repo)
+        belt = inventory.equipment_combos["Belt"]
+        self.assertEqual({belt.itemData(i) for i in range(belt.count())}, {"", "Tool Belt", "Lantern"})
+        belt.setCurrentIndex(belt.findData("Tool Belt"))
+        self.assertEqual(self.repo.get_player_equipment()["Belt"], "Tool Belt")
+        self.assertTrue(next(pool for pool in self.repo.inventory_load()["cargo"].values()
+                             if pool["name"] == "Tool Belt")["equipped"])
+        belt.setCurrentIndex(belt.findData("Lantern"))
+        self.assertEqual(self.repo.get_player_equipment()["Belt"], "Lantern")
+        self.assertFalse(next(item for item in self.repo.list_inventory_items() if item["name"] == "Tool Belt")["equipped"])
 
     def test_broad_storage_is_rejected_and_specific_site_round_trip_works(self):
         dagger = self.repo.list_inventory_items()[0]

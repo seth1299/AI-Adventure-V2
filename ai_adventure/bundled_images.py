@@ -28,26 +28,51 @@ def bundled_images_root() -> Path:
 
 def image_genre(value: Any) -> str:
     """Use stable folder identifiers for authored genre labels."""
+    return re.sub(r"(?<![a-z0-9])(?:science_fiction|scifi)(?![a-z0-9])", "sci_fi", _image_slug(value))
+
+
+def _image_slug(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().casefold()).strip("_")
 
 
-def adventure_image_genre(get_setting) -> str:
+def adventure_genre_label(get_setting) -> str:
     setup = get_setting("new_game.setup", {})
     specified = setup.get("specified_genre") if isinstance(setup, dict) else ""
-    return image_genre(specified or get_setting("world.genre", ""))
+    return str(specified or get_setting("world.genre", "") or "").strip()
+
+
+def adventure_image_genre(get_setting) -> str:
+    return image_genre(adventure_genre_label(get_setting))
+
+
+def reusable_image_genre_keys(genre: str) -> tuple[str, ...]:
+    """Include the equivalent keys written by older save versions."""
+    return tuple(dict.fromkeys(
+        re.sub(r"(?<![a-z0-9])sci_fi(?![a-z0-9])", spelling, genre)
+        for spelling in ("sci_fi", "science_fiction", "scifi")
+    ))
+
+
+def _genre_candidates(value: Any) -> tuple[str, ...]:
+    parts = str(value or "").split(",")
+    return tuple(dict.fromkeys(filter(None, map(image_genre, (value, *parts)))))
 
 
 def _classification(path: Path) -> tuple[str, str] | None:
     parts = path.parts
     if len(parts) >= 6 and parts[1].casefold() == "game_genres" and parts[3].casefold() == "art_styles":
-        return image_genre(parts[2]), image_genre(parts[4])
+        genre = image_genre(parts[2])
+        return (genre, _image_slug(parts[4])) if genre else None
+    if len(parts) >= 4 and parts[0] in {"items", "skills"} and parts[1].casefold() == "art_styles":
+        return "", _image_slug(parts[2])
     return None
 
 
-def _compatible(path: Path, genre: str, style: str) -> bool:
+def _compatible(path: Path, genres: tuple[str, ...], style: str) -> bool:
     classification = _classification(path)
     if classification is not None:
-        return bool(genre) and classification == (genre, style)
+        genre, classified_style = classification
+        return classified_style == style and (not genre or genre in genres)
     return path.parts[0] != "locations" and not {"game_genres", "art_styles"}.intersection(
         part.casefold() for part in path.parts[1:-1]
     )
@@ -56,14 +81,14 @@ def _compatible(path: Path, genre: str, style: str) -> bool:
 def bundled_image_catalog(*, genre: Any = "", style: Any = DEFAULT_IMAGE_STYLE) -> dict[str, Any]:
     root = bundled_images_root().resolve()
     catalog: dict[str, Any] = {"rule": DEFAULT_IMAGE_RULE}
-    genre, style = image_genre(genre), normalize_image_style(style)
+    genres, style = _genre_candidates(genre), normalize_image_style(style)
     for kind in IMAGE_KINDS:
         directory = root / kind
         catalog[kind] = sorted(
             (path.relative_to(root).as_posix() for path in directory.rglob("*")
              if path.is_file() and path.suffix.casefold() in IMAGE_EXTENSIONS
              and path.resolve().is_relative_to(directory)
-             and _compatible(path.relative_to(root), genre, style)),
+             and _compatible(path.relative_to(root), genres, style)),
             key=str.casefold,
         ) if directory.is_dir() else []
     return catalog
@@ -98,9 +123,9 @@ def resolve_bundled_image(filename: Any, kind: str | None = None) -> Path | None
     if not path.is_relative_to(root / relative.parts[0]) or path.suffix.casefold() not in IMAGE_EXTENSIONS:
         return None
     classification = _classification(relative)
-    if classification is not None and (not classification[0] or classification[1] not in KNOWN_IMAGE_STYLES):
+    if classification is not None and classification[1] not in KNOWN_IMAGE_STYLES:
         return None
-    if classification is None and not _compatible(relative, "", ""):
+    if classification is None and not _compatible(relative, (), ""):
         return None
     return path if path.is_file() else None
 
@@ -113,26 +138,27 @@ def matching_bundled_image(kind: str, name: str, *, genre: str, style: str,
                            default: Any = "", basic_name: str = "", description: str = "",
                            terrain: str = "") -> str:
     """Prefer eligible themed artwork, then the authorized generic fallback."""
-    genre, style = image_genre(genre), normalize_image_style(style)
+    genres, style = _genre_candidates(genre), normalize_image_style(style)
     selected = valid_default_image(default, kind)
-    if selected and not _compatible(Path(selected), genre, style):
+    if selected and not _compatible(Path(selected), genres, style):
         selected = ""
-    if selected and _classification(Path(selected)):
+    selected_classification = _classification(Path(selected)) if selected else None
+    if selected_classification and selected_classification[0]:
         return selected
-    if not genre:
-        return selected or (matching_skill_image(name) if kind == "skills" else "")
-    subject = image_genre(name)
-    basic = image_genre(basic_name)
-    terrain = image_genre(terrain)
+    subject = _image_slug(name)
+    basic = _image_slug(basic_name)
+    terrain = _image_slug(terrain)
     opening = re.split(r"[.,;]|\b(?:near|beside|beyond|surrounded by|overlooking)\b",
                        description.casefold(), maxsplit=1)[0]
-    opening = image_genre(" ".join(opening.split()[:8]))
-    matches: list[tuple[tuple[int, int], str]] = []
+    opening = _image_slug(" ".join(opening.split()[:8]))
+    matches: list[tuple[tuple[int, int, int], str]] = []
     for filename in bundled_image_catalog(genre=genre, style=style)[kind]:
         path = Path(filename)
-        if not _classification(path):
+        classification = _classification(path)
+        if not classification:
             continue
-        stem = re.sub(r"_(?:skill_)?icon$", "", image_genre(path.stem))
+        classified_genre, _ = classification
+        stem = re.sub(r"_(?:skill_)?icon$", "", _image_slug(path.stem))
         score = max((
             (5 if term == subject else
             4 if subject.endswith(f"_{term}") else
@@ -141,8 +167,9 @@ def matching_bundled_image(kind: str, name: str, *, genre: str, style: str,
             1 if kind == "locations" and term == terrain else 0, len(term))
             for term in {stem, *stem.split("_or_")} if term
         ), default=(0, 0))
-        if score[0]:
-            matches.append((score, filename))
+        if score[0] and (classified_genre or score[0] == 5):
+            genre_priority = len(genres) - genres.index(classified_genre) if classified_genre else 0
+            matches.append(((score[0], genre_priority, score[1]), filename))
     if matches:
         best = max(score for score, _ in matches)
         winners = [filename for score, filename in matches if score == best]
@@ -159,5 +186,5 @@ def matching_skill_image(name: str) -> str:
 
     target = normalize(name)
     matches = [filename for filename in bundled_image_catalog()["skills"]
-               if normalize(Path(filename).stem) == target]
+               if _classification(Path(filename)) is None and normalize(Path(filename).stem) == target]
     return matches[0] if target and len(matches) == 1 else ""

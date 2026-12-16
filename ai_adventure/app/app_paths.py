@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,7 +136,14 @@ class AppPaths:
 
     @property
     def saved_characters_dir(self) -> Path:
-        return self.app_data_dir / "saved_characters"
+        return self.saves_dir / "saved_characters"
+
+    @property
+    def legacy_saved_character_dirs(self) -> tuple[Path, ...]:
+        directories = (self.app_data_dir / "saved_characters",)
+        if getattr(sys, "frozen", False):
+            directories += (Path(sys.executable).parent / "saved_characters",)
+        return directories
 
     @property
     def saved_species_dir(self) -> Path:
@@ -152,6 +160,14 @@ class AppPaths:
         """Returns the app-level settings file path."""
 
         return self.app_data_dir / "settings.json"
+
+    @property
+    def tutorial_script_path(self) -> Path:
+        return self.app_data_dir / "tutorial.json"
+
+    @property
+    def tutorial_progress_path(self) -> Path:
+        return self.app_data_dir / "tutorial_progress.json"
 
     @property
     def gemini_api_key_path(self) -> Path:

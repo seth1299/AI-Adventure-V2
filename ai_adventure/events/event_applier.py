@@ -34,7 +34,7 @@ from ai_adventure.stats import DEFAULT_PLAYER_MAX_HEALTH
 from ai_adventure.survival import SURVIVAL_METERS, survival_percentage
 from ai_adventure.container_access import has_immediate_container_unlock_method
 from ai_adventure.container_flow import container_test_succeeded, ContainerFlowError, selected_contents, validate_contents_manifest
-from ai_adventure.inventory_storage import move_error, carry_priority
+from ai_adventure.inventory_storage import move_error
 from ai_adventure.currency import format_currency_amount
 from ai_adventure.locations import clean_player_location_name
 from ai_adventure.locations import calculate_travel_estimate, normalize_known_location, normalize_known_locations
@@ -956,8 +956,6 @@ class EventApplier:
         transferred_items: list[dict[str, Any]] = []
 
         prospective = deepcopy(self.repository.list_inventory_items())
-        cargo = self.repository.inventory_load()["cargo"]
-        selected_items.sort(key=lambda selected: carry_priority(selected, cargo), reverse=True)
         for selected in selected_items:
             error = move_error(str(selected["id"]), "actively_carried", prospective, self.repository.get_state_value("location", ""), self.repository.player_carrying_capacity_lb(), self.repository.get_travel_locations())
             if error:
@@ -965,6 +963,7 @@ class EventApplier:
             moved = next(row for row in prospective if str(row["id"]) == str(selected["id"]))
             moved["metadata"].pop("container_id", None)
             moved["metadata"]["storage_location"] = moved["storage_location"] = "actively_carried"
+            moved["equipped"] = False
         if not self.repository.inventory_access()[str(item["id"])]["available"]:
             return _invalid(event_type, payload, "Container is not currently accessible from the player's location.")
 
@@ -1476,6 +1475,7 @@ class EventApplier:
             result=_first_text(payload, "result", "description"),
             result_item_uuid=_first_text(payload, "result_item_uuid"),
             result_item_name=_first_text(payload, "result_item_name", "result"),
+            result_item_description=_first_text(payload, "result_item_description"),
             result_weight_lb=payload.get("result_weight_lb"),
             skill_name=_first_text(payload, "skill_name") or "Crafting",
             stages=payload.get("stages", []),
