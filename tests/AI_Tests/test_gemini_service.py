@@ -18,7 +18,6 @@ from ai_adventure.ai.gemini_service import (
     NEW_GAME_EVENT_RESPONSE_SCHEMA,
     NEW_GAME_NPC_EVENT_RESPONSE_SCHEMA,
     NEW_GAME_RESPONSE_JSON_SCHEMA,
-    D20_TEST_PLAN_RESPONSE_JSON_SCHEMA,
     STORY_RESPONSE_JSON_SCHEMA,
     AiNarrationResult,
     D20TestPlanResult,
@@ -1023,7 +1022,7 @@ class GeminiServiceTests(unittest.TestCase):
         )
         self.assertEqual(
             call["generation_config"]["thinking_level"],
-            "minimal",
+            "low",
         )
         self.assertNotIn("max_output_tokens", call["generation_config"])
 
@@ -1490,76 +1489,6 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertIn("cold, restrained, serious voice", call["input"])
         self.assertIn("as short as practical", call["input"])
         self.assertIn("unchecked categories", call["input"])
-
-    def test_d20_test_plan_request_uses_lightweight_schema(self) -> None:
-        fake_client_class = self._install_fake_genai_client(
-            json.dumps(
-                {
-                    "checks": [
-                        {"attribute": 'Intelligence', "test_kind": "check",
-                            "skill_name": "Investigation",
-                            "difficulty": "hard",
-                            "reason": "Searching unstable cliffs for rare herbs.",
-                        }
-                    ],
-                    "relevant_tags": ["exploration", "skill", "uncertainty"],
-                }
-            )
-        )
-
-        try:
-            service = GeminiNarrationService(
-                GeminiSettings(api_key="test-key", model="gemini-3.8-flash")
-            )
-            result = service.plan_story_d20_tests(
-                {
-                    "packet_type": "story_turn",
-                    "player_command": "Search the cliff face for rare herbs.",
-                    "state": {
-                        "scene": {"location": "Wind Cliff"},
-                        "gm_secrets": {
-                            "active": [
-                                {
-                                    "secret_id": "cliff_is_trapped",
-                                    "details": "A concealed wire triggers a rockfall.",
-                                    "status": "active",
-                                }
-                            ]
-                        },
-                        "skills": {
-                            "known_skills": [
-                                {"name": "Foraging", "level": 2, "bonus": 2},
-                                {"name": "Investigation", "level": 1, "bonus": 1},
-                            ],
-                            "recent_checks": [],
-                        },
-                    },
-                    "recent_history": [
-                        {"kind": "story", "content": "The cliff wind rises."}
-                    ],
-                }
-            )
-        finally:
-            self._remove_fake_genai_client()
-
-        call = fake_client_class.last_client.interactions.calls[0]
-
-        self.assertEqual(result.checks[0]["skill_name"], "Foraging")
-        self.assertEqual(result.checks[0]["difficulty"], "hard")
-        self.assertEqual(result.relevant_tags, ["exploration", "skill", "uncertainty"])
-        self.assertEqual(call["response_format"][0]["mime_type"], "application/json")
-        self.assertEqual(
-            call["response_format"][0]["schema"],
-            D20_TEST_PLAN_RESPONSE_JSON_SCHEMA,
-        )
-        self.assertIn("d20_test_planning", call["input"])
-        self.assertNotIn("<inventory>", call["input"].casefold())
-        self.assertNotIn("<miscellaneous>", call["input"].casefold())
-        self.assertIn("cliff_is_trapped", call["input"])
-        self.assertIn("concealed wire", call["input"])
-        self.assertIn("<available_tags>", call["input"])
-        self.assertIn('"relevant_tags"', call["input"])
-        self.assertIn("Use skill_rules", call["system_instruction"])
 
     def test_parse_d20_test_plan_response_normalizes_checks(self) -> None:
         result = parse_d20_test_plan_response(

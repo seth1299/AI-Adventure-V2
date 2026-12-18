@@ -9,6 +9,8 @@ from ai_adventure.ai.model_catalog import (
     KNOWN_IMAGE_MODELS,
     KNOWN_TEXT_MODELS,
     TEXT_MODEL_OPTIONS,
+    standard_text_rates,
+    text_model_metadata,
     normalize_image_model,
     normalize_image_preferences,
     normalize_text_model,
@@ -30,9 +32,10 @@ class GeminiModelCatalogTests(unittest.TestCase):
             KNOWN_TEXT_MODELS,
             {
                 "gemini-3.8-flash",
-                "gemini-3.7-flash",
+                "gemini-4-carbon",
+                "gemini-4-neon",
+                "gemini-4-hydrogen",
                 "gemini-3.6-flash",
-                "gemini-3.5-flash",
                 "gemini-3.5-flash-lite",
                 "gemini-3.1-flash-lite",
             },
@@ -40,6 +43,7 @@ class GeminiModelCatalogTests(unittest.TestCase):
         self.assertEqual(
             KNOWN_IMAGE_MODELS,
             {
+                "gemini-nano-banana-3",
                 "gemini-nano-banana-2.1",
                 "gemini-3.1-flash-lite-image",
                 "gemini-3-pro-image",
@@ -48,11 +52,11 @@ class GeminiModelCatalogTests(unittest.TestCase):
         for option in (*TEXT_MODEL_OPTIONS, *IMAGE_MODEL_OPTIONS):
             self.assertTrue(option["label"])
             self.assertTrue(option["description"])
-            self.assertTrue(option["url"].startswith("https://ai.google.dev/"))
+            self.assertTrue(option["url"].startswith("https://aistudio.google.com/"))
 
     def test_unknown_or_wrong_modality_models_fall_back_safely(self) -> None:
         self.assertEqual(normalize_text_model("gemini-3-pro-image"), DEFAULT_TEXT_MODEL)
-        self.assertEqual(normalize_text_model("models/gemini-3.7-flash"), "gemini-3.7-flash")
+        self.assertEqual(normalize_text_model("models/gemini-3.7-flash"), "gemini-3.8-flash")
         self.assertEqual(normalize_image_model("gemini-3.7-flash"), DEFAULT_IMAGE_MODEL)
         self.assertEqual(
             normalize_image_model("models/gemini-nano-banana-2.1"),
@@ -80,12 +84,22 @@ class GeminiModelCatalogTests(unittest.TestCase):
         self.assertEqual(normalize_text_model("gemini-2.5-flash-image"), DEFAULT_TEXT_MODEL)
         self.assertEqual(
             thinking_config_for_text_model("gemini-2.5-pro", smarter=False),
-            {"thinking_level": "minimal"},
+            {"thinking_level": "low"},
         )
         self.assertEqual(
             thinking_config_for_text_model("gemini-2.5-flash", smarter=True),
             {"thinking_level": "high"},
         )
+
+    def test_current_and_scheduled_rates_and_legacy_replacements(self) -> None:
+        self.assertEqual(normalize_text_model("gemini-4-argon"), "gemini-4-carbon")
+        self.assertEqual(normalize_text_model("gemini-3.5-flash"), "gemini-3.6-flash")
+        for model in ("gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"):
+            self.assertEqual(thinking_config_for_text_model(model, smarter=False), {"thinking_level": "low"})
+        for model in ("gemini-3.6-flash", "gemini-3.8-flash"):
+            metadata = text_model_metadata(model)
+            self.assertEqual(standard_text_rates(metadata, "2026-12-31")["output"], 3.75)
+            self.assertEqual(standard_text_rates(metadata, "2027-01-01")["output"], 7.50)
 
     def test_structured_requests_omit_non_universal_sampling_arguments(self) -> None:
         for model in KNOWN_TEXT_MODELS:

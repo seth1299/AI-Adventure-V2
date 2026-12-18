@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from datetime import date
+
+from ai_adventure.ai.model_catalog import FLASH_RATE_CHANGE_DATE, standard_text_rates
 from ai_adventure.template_images import normalize_template_images
 from ai_adventure.saved_characters import SavedCharacterLibrary
 from ai_adventure.ui.saved_characters import SavedCharactersDialog, save_profile
@@ -1665,8 +1668,22 @@ class NewGameWizard(QWizard):
                 ),
             }
         )
-        self.text_model_description.setText(str(text_model["description"]))
-        self.image_model_description.setText(str(image_model["description"]))
+        today = date.today().isoformat()
+        rates = standard_text_rates(text_model, today)
+        text_tier = "Free tier available" if text_model["free_tier"] else "Paid API key required"
+        text_price = f"${rates['input']:.2f} input / ${rates['output']:.2f} output per 1M tokens."
+        if text_model["scheduled_increase"] and today < FLASH_RATE_CHANGE_DATE:
+            future_rates = standard_text_rates(text_model, FLASH_RATE_CHANGE_DATE)
+            text_price += f" From Jan 1, 2027, ${future_rates['input']:.2f} input / ${future_rates['output']:.2f} output."
+        self.text_model_description.setText(f"{text_model['description']}\n{text_price} {text_tier}.")
+        image_rates = image_model["rates"]
+        image_price = image_model["size_prices"]["1K"]
+        self.image_model_description.setText(
+            f"{image_model['description']}\n${image_price:.4f} per 1K image in AI Adventure "
+            f"plus ${image_rates['input']:.2f} per 1M input tokens. Paid API key required."
+        )
+        if text_model["scheduled_increase"] and today >= FLASH_RATE_CHANGE_DATE:
+            text_model = {**text_model, "cost_rating": 7}
         self.image_style_description.setText(str(image_style["description"]))
         self._update_model_rating_bars(self.text_model_ratings, text_model, False)
         self._update_model_rating_bars(self.image_model_ratings, image_model, True)
@@ -3398,8 +3415,8 @@ class NewGameWizard(QWizard):
         catalog_note.setWordWrap(True)
         catalog_note.setStyleSheet(description_style)
         rating_note = QLabel(
-            "Ratings use a comparative 10-point scale. Lower Cost is cheaper; "
-            "higher Intelligence, Quality, and Speed are better."
+            "Prices are standard paid API rates in USD. Ratings are comparative estimates. "
+            "Lower cost and higher intelligence, quality, and speed are better."
         )
         rating_note.setWordWrap(True)
         rating_note.setStyleSheet(description_style)

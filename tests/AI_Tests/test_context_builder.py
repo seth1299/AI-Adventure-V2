@@ -434,7 +434,7 @@ class ContextBuilderTests(unittest.TestCase):
         )
         self.assertEqual(
             packet["state"]["player_ai_preferences"]["text_model"],
-            "gemini-3.7-flash",
+            "gemini-3.8-flash",
         )
         self.assertEqual(
             packet["state"]["player_ai_preferences"]["model_tone_label"],

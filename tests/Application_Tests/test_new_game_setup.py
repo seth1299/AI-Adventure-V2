@@ -222,7 +222,7 @@ class NewGameSetupTests(unittest.TestCase):
             "Third-Person Omniscient",
         )
         self.assertEqual(setup["ai_settings"]["model_intelligence"], "smarter")
-        self.assertEqual(setup["ai_settings"]["text_model"], "gemini-3.7-flash")
+        self.assertEqual(setup["ai_settings"]["text_model"], "gemini-3.8-flash")
         self.assertEqual(setup["ai_settings"]["model_tone"], "serious")
         self.assertEqual(setup["ai_settings"]["response_length"], "brief")
         self.assertEqual(

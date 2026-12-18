@@ -44,7 +44,7 @@ class AiModeTests(unittest.TestCase):
         )
 
         self.assertEqual(preferences["model_intelligence"], "smarter")
-        self.assertEqual(preferences["text_model"], "gemini-3.7-flash")
+        self.assertEqual(preferences["text_model"], "gemini-3.8-flash")
         self.assertEqual(preferences["thinking_level"], "high")
         self.assertEqual(preferences["model_tone"], "quirky")
         self.assertEqual(preferences["response_length"], "super_brief")

@@ -1,9 +1,25 @@
 # Gemini Interactions integration
 
-The app uses `google-genai==2.30.1` and `client.interactions.create()` for
-story turns, D20 planning, New Game phases and repairs, and generated images.
+The app uses `google-genai==3.11.0`. It calls `client.interactions.create()` for
+story narration, New Game phases and repairs, and generated images.
 Install the pinned dependencies with `.venv\Scripts\python.exe -m pip install -r requirements.txt`.
-The standard and lightweight packaging recipes collect the SDK's Interactions modules.
+The standard and lightweight packaging recipes collect the SDK's API modules.
+
+## Decisions before generation
+
+`client.decisions.create()` uses `gemini-decision-2` on `v1beta`. It batches the
+context tags and D20 questions with the same compact scene input. The application
+selects saved skills and rolls checks locally. Queued actions can each receive an
+ability check, an attack roll, and a saving throw where distinct rolls are warranted.
+Python resolves any branch against the actual outcome of the earlier action.
+
+Private travel assessments batch directional safety, weather, and arrival music.
+Local travel requires at least 0.90 probability of a safe route. Weather choices
+include saved weather and a list of common conditions. Arrival tracks come from
+the current catalog. A failed turn decision uses the existing story retry flow.
+A failed route assessment leaves travel available through the normal story flow.
+Decisions has its own model and service safety filtering. The text model, thinking,
+response length, and safety preferences apply to the Interactions requests.
 
 ## Conversation and request behavior
 
@@ -41,29 +57,28 @@ the provider reason in the retry panel.
 
 ## Models and accounting
 
-Defaults remain `gemini-3.5-flash-lite` for text and
-`gemini-3.1-flash-lite-image` for images. The picker adds Gemini 3.8 Flash and
-Nano Banana 2.1 and omits Gemini 2.5 choices. Existing Gemini 2.5 text selections
-normalize to Gemini 3.8 Flash; older Nano Banana selections normalize to
-`gemini-nano-banana-2.1`. This uses current recommended choices without changing
-the default models. Google's model documentation remains authoritative on
-availability and deprecation dates.
+The New Game catalog covers current stable text and image models, including Gemini 4
+Carbon, Neon, Hydrogen, and Nano Banana 3. Defaults are Gemini 3.5 Flash-Lite for text
+and Nano Banana 2 Lite for images. Older Flash and Argon choices migrate to their
+documented replacements. The picker and benchmark estimates share the standard API
+rate catalog, including the January 1, 2027 change for Gemini 3.6 and 3.8 Flash.
+AI Adventure requests 1K output for every generated image.
 
 The benchmark log retains its existing field names and categories. Values now
 come from `interaction.usage`; missing values remain unknown. Output and thought
 tokens remain separate, including in cost estimates. New models without a
 reviewed price remain marked as having incomplete cost information.
 
-The shared client factory owns API revision and SDK retry configuration. In
-2.30.1, the parent client coerces `retry_options.attempts=0` to `1`, and
-Interactions treats that number as retries. The factory sets the resource's
-retry count to zero so only application retries occur and are measured. Recheck
-this SDK-specific behavior when changing the dependency pin.
+The SDK clients use `retry_options.attempts=1`. The application measures and manages
+Interactions retries. Decisions requests use an eight-second timeout and fall back
+after a failure. The benchmark log records the API, model, latency, and token usage
+for each request. Decisions charges for input only.
 
 ## Verification
 
 `tests/AI_Tests/test_gemini_interactions.py` runs the installed SDK through an
-in-memory HTTP transport. It checks serialized requests, response helpers,
+in-memory HTTP transport. It checks Decisions batching and answer mapping along
+with serialized Interactions requests, response helpers,
 errors and retry limits, schema fallback, completion status, images, and usage.
 Existing service, repair, save, metrics, and UI tests cover the application flow.
 These tests make no paid requests. Live provider behavior and a packaged
@@ -71,4 +86,5 @@ executable require separate validation.
 
 References: [Interactions overview](https://ai.google.dev/gemini-api/docs/interactions-overview),
 [migration guide](https://ai.google.dev/gemini-api/docs/migrate-to-interactions),
-[model catalog](https://ai.google.dev/gemini-api/docs/models).
+[model catalog](https://ai.google.dev/gemini-api/docs/models),
+[Decisions API](https://aistudio.google.com/docs/decisions-api).

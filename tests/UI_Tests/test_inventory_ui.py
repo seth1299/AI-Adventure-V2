@@ -159,7 +159,7 @@ class InventoryUiTests(QtTestCase):
         self.assertTrue(thread.wait(1000))
         self.assertEqual(heartbeat_seen, [True])
         self.assertEqual(results, [result_marker])
-        self.assertEqual(service_models, ["gemini-3.7-flash"])
+        self.assertEqual(service_models, ["gemini-3.8-flash"])
         self.assertEqual(len(request_threads), 1)
         self.assertIsNot(request_threads[0], self.app.thread())
 
@@ -385,11 +385,11 @@ class InventoryUiTests(QtTestCase):
 
         self.assertEqual(page_titles[:3], ["Adventure", "World Species", "A.I. Settings"])
         self.assertFalse(hasattr(wizard, "ai_settings_button"))
-        self.assertEqual(wizard.text_model_combo.count(), 6)
-        self.assertEqual(wizard.image_model_combo.count(), 3)
+        self.assertEqual(wizard.text_model_combo.count(), 7)
+        self.assertEqual(wizard.image_model_combo.count(), 4)
         self.assertEqual(wizard.image_style_combo.count(), 12)
 
-        text_index = wizard.text_model_combo.findData("gemini-3.7-flash")
+        text_index = wizard.text_model_combo.findData("gemini-4-neon")
         image_index = wizard.image_model_combo.findData("gemini-3-pro-image")
         style_index = wizard.image_style_combo.findData("oil_painting")
         wizard.text_model_combo.setCurrentIndex(text_index)
@@ -400,18 +400,18 @@ class InventoryUiTests(QtTestCase):
         wizard.additional_ai_context_input.setPlainText("Keep the pacing tense.")
         self.app.processEvents()
 
-        self.assertIn("next iteration", wizard.text_model_description.text())
-        self.assertIn("professional-grade", wizard.image_model_description.text())
+        self.assertIn("$3.00 input / $15.00 output", wizard.text_model_description.text())
+        self.assertIn("$0.1340 per 1K image", wizard.image_model_description.text())
         self.assertIn("visible brushwork", wizard.image_style_description.text())
         text_bars = wizard.text_model_ratings.findChildren(QProgressBar)
         image_bars = wizard.image_model_ratings.findChildren(QProgressBar)
         self.assertEqual(
             [bar.format() for bar in text_bars],
-            ["Cost: 8/10", "Intelligence: 10/10", "Speed: 6/10"],
+            ["Cost: 9/10", "Intelligence: 10/10", "Speed: 7/10"],
         )
         self.assertEqual(
             [bar.format() for bar in image_bars],
-            ["Cost: 10/10", "Quality: 10/10", "Speed: 4/10"],
+            ["Cost: 10/10", "Quality: 9/10", "Speed: 4/10"],
         )
         self.assertIn("#d9534f", text_bars[0].styleSheet())
         self.assertIn("#d9534f", image_bars[0].styleSheet())
@@ -439,7 +439,7 @@ class InventoryUiTests(QtTestCase):
         wizard.text_model_combo.setCurrentIndex(text_index)
         wizard.generated_images_enabled_checkbox.setChecked(False)
         setup = wizard.build_setup()
-        self.assertEqual(setup["ai_settings"]["text_model"], "gemini-3.7-flash")
+        self.assertEqual(setup["ai_settings"]["text_model"], "gemini-4-neon")
         self.assertEqual(setup["ai_settings"]["model_intelligence"], "smarter")
         self.assertEqual(
             setup["ai_settings"]["additional_context"],

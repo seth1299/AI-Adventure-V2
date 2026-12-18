@@ -6,12 +6,13 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-import httpx
+import httpx2 as httpx
 from google import genai
 
 from ai_adventure.ai import gemini_service as g
 from ai_adventure.ai import request_metrics as metrics
-from ai_adventure.ai.gemini_client import create_gemini_client
+from ai_adventure.ai.gemini_client import create_decisions_client, create_gemini_client
+from ai_adventure.ai.gemini_decisions import ask_decisions, yes_no
 from ai_adventure.visual_assets import GeminiVisualAssetService, VisualAssetRequest
 
 
@@ -23,24 +24,119 @@ def completed(text='{"answer":1}', **fields):
     }
 
 
+def decision_response(sent, selections):
+    answers = {}
+    for key, question in sent["questions"].items():
+        if question["type"] == "noul":
+            probability = selections.get(key, 0.02)
+            answers[key] = {"type": "noul", "noul": probability, "confidence": max(probability, 1 - probability)}
+        else:
+            selected = selections.get(key, next(iter(question["criteria"])))
+            answers[key] = {"type": "choice", "choice": selected, "confidence": 1.0,
+                            "probabilities": {option: float(option == selected) for option in question["criteria"]}}
+    return {"answers": answers, "usage": {"total_input_tokens": 100, "total_output_tokens": 0, "total_tokens": 100}}
+
+
 class GeminiInteractionsTests(unittest.TestCase):
     def setUp(self):
         self.requests = []
         self.addCleanup(patch.stopall)
         self.records = patch.object(metrics, "_append_benchmark_record").start()
 
-    def client(self, responses):
+    def client(self, responses, factory=create_gemini_client):
         pending = iter(responses)
 
         def respond(request):
-            self.requests.append((request, json.loads(request.content)))
+            sent = json.loads(request.content)
+            self.requests.append((request, sent))
             status, body = next(pending)
-            return httpx.Response(status, json=body)
+            return httpx.Response(status, json=body(sent) if callable(body) else body)
 
         http = httpx.Client(transport=httpx.MockTransport(respond))
-        client = create_gemini_client("offline-test-key", http_options={"httpx_client": http})
+        client = factory("offline-test-key", http_options={"httpx_client": http})
+        self.addCleanup(http.close)
         self.addCleanup(client.close)
         return client
+
+    def decisions_client(self, responses):
+        client = self.client(responses, factory=create_decisions_client)
+        patch("ai_adventure.ai.gemini_decisions.create_decisions_client", return_value=client).start()
+
+    def test_turn_batches_context_checks_and_action_dependencies_into_one_decision_request(self):
+        self.decisions_client([(200, lambda sent: decision_response(sent, {
+            "context_exploration": 0.91, "context_currency": 0.15,
+            "action_1_check_required": 0.95, "action_1_check_skill_0": "skill_1",
+            "action_1_check_difficulty": "hard", "action_1_check_circumstance": "disadvantage",
+            "action_1_save_required": 0.6, "action_2_check_required": 0.95,
+            "action_2_check_attribute": "Dexterity", "dependency_2_0": "1_success",
+        }))])
+        packet = {
+            "player_command": "Search the cliff for herbs. On finding them, climb to the ledge.",
+            "player_actions": [
+                {"action_index": 1, "action_type": "do", "text": "Search the cliff for herbs."},
+                {"action_index": 2, "action_type": "do", "text": "On finding them, climb to the ledge."},
+                {"action_index": 3, "action_type": "ask_gm", "text": "What is my skill bonus?"},
+            ],
+            "state": {"skills": {"known_skills": [{"name": "Lore"}, {"name": "Foraging", "attribute": "Wisdom"}]},
+                      "gm_secrets": {"active": [{"secret_id": "cliff_is_trapped", "details": "A rockfall trap."}]}},
+        }
+        result = g.GeminiNarrationService(g.GeminiSettings(api_key="unused", model="gemini-3.8-flash")).plan_story_d20_tests(packet)
+        self.assertEqual(result.relevant_tags, ["exploration", "skill", "uncertainty"])
+        self.assertEqual(result.conditions, [{"action_index": 2, "depends_on": 1, "outcome": "success"}])
+        self.assertEqual([check["action_index"] for check in result.checks], [1, 2])
+        first, second = result.checks
+        self.assertEqual((first["test_kind"], first["skill_name"], first["attribute"], first["difficulty"]),
+                         ("check", "Foraging", "Wisdom", "hard"))
+        self.assertTrue(first["disadvantage"])
+        self.assertEqual(second["attribute"], "Dexterity")
+        self.assertNotIn("skill_name", second)
+        (request, sent), = self.requests
+        self.assertEqual(request.url.path, "/v1beta/decisions")
+        self.assertEqual(sent["model"], "gemini-decision-2")
+        self.assertIn("cliff_is_trapped", sent["input"])
+        self.assertFalse(any(key.startswith("action_3_") for key in sent["questions"]))
+        self.assertNotIn("response_format", sent)
+        record = self.records.call_args.args[0]
+        (attempt,) = record["attempts"]
+        self.assertEqual((attempt["api"], attempt["prompt_token_count"], attempt["candidates_token_count"]),
+                         ("decisions", 100, 0))
+
+    def test_decisions_assess_direction_with_weather_and_exact_catalog_music(self):
+        self.decisions_client([(200, lambda sent: decision_response(sent, {
+            "route_0_safe": 0.98, "route_0_music_0": "track_1", "route_1_safe": 0.72,
+        }))])
+        packet = {
+            "origin": "Home", "state": {}, "locations": [
+                {"location_id": "home", "name": "Home"},
+                {"location_id": "town", "name": "Town", "weather": "Rain"},
+                {"location_id": "forest", "name": "Forest"},
+            ], "valid_music_tracks": ["Fantasy/Forest.mp3", "Fantasy/Town.mp3"],
+        }
+        result = g.GeminiNarrationService(g.GeminiSettings(api_key="unused")).assess_travel_routes(packet)
+        town, forest = result["routes"]
+        self.assertEqual(town, {"location_id": "town", "safe": True, "weather": "Rain",
+                                "music_filename": "Fantasy/Town.mp3"})
+        self.assertEqual(forest["location_id"], "forest")
+        self.assertFalse(forest["safe"])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_incomplete_decisions_response_is_rejected(self):
+        self.decisions_client([(200, {"answers": {}})])
+        with self.assertRaisesRegex(ValueError, "incomplete decision response"):
+            ask_decisions("unused", "input", {"routine": yes_no("Routine?", "Yes", "No")}, "test decisions")
+        self.assertEqual(len(self.requests), 1)
+
+    def test_routine_action_only_rolls_when_the_scene_supplies_a_specific_risk(self):
+        for probability, expected_count in ((0.05, 0), (0.98, 1)):
+            with self.subTest(scene_risk=probability):
+                self.decisions_client([(200, lambda sent: decision_response(sent, {
+                    "action_1_check_required": 0.98, "scene_risk": probability,
+                }))])
+                service = g.GeminiNarrationService(g.GeminiSettings(api_key="unused"))
+                result = service.plan_story_d20_tests({
+                    "packet_type": "story_turn", "player_command": "Walk to the market.", "state": {},
+                })
+                self.assertEqual(len(result.checks), expected_count)
 
     def request(self, client, **kwargs):
         return g._create_interaction_with_retry(

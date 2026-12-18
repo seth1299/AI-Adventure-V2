@@ -12,6 +12,10 @@ import threading
 import time
 from uuid import uuid4
 
+from ai_adventure.ai.model_catalog import (
+    FLASH_RATE_CHANGE_DATE, IMAGE_MODEL_OPTIONS, MODEL_CATALOG_REVIEWED_DATE,
+    TEXT_MODEL_OPTIONS, standard_text_rates,
+)
 from ai_adventure.app.app_paths import AppPaths
 
 
@@ -29,19 +33,9 @@ CURRENT_BENCHMARK_MESSAGE_ID: ContextVar[str | None] = ContextVar(
 )
 _BENCHMARK_LOG_LOCK = threading.Lock()
 
-# Standard paid Gemini API text rates, USD per million tokens, last reviewed
-# 2026-10-16. Unknown models deliberately have no cost estimate.
-_GEMINI_STANDARD_RATES = {
-    "gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50, "cached_input": None},
-    "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50, "cached_input": 0.025},
-    "gemini-3.6-flash": {"input": 0.75, "output": 3.75, "cached_input": 0.075},
-    "gemini-3.8-flash": {"input": 0.75, "output": 3.75, "cached_input": 0.075},
-}
-_GEMINI_IMAGE_RATES = {
-    "gemini-3.1-flash-lite-image": {"input": 0.25, "output": 1.50, "image": 30.0, "image_1k_usd": 0.0336},
-    "gemini-3.1-flash-image": {"input": 0.50, "output": 3.00, "image": 60.0, "image_1k_usd": 0.067},
-    "gemini-3-pro-image": {"input": 2.00, "output": 12.00, "image": 120.0, "image_1k_usd": 0.134},
-}
+_TEXT_PRICING = {option["value"]: option for option in TEXT_MODEL_OPTIONS}
+_IMAGE_PRICING = {option["value"]: option for option in IMAGE_MODEL_OPTIONS}
+_DECISIONS_RATES = {"input": 0.10, "output": 0.0, "cached_input": None}
 
 
 @dataclass
@@ -189,28 +183,35 @@ def _attempt_cost(attempt: dict, *, timestamp: str) -> tuple[float | None, dict 
     model = attempt.get("model")
     if not isinstance(model, str):
         return None, None
-    image_rates = _GEMINI_IMAGE_RATES.get(model)
-    if image_rates is not None and isinstance(attempt.get("generated_image_count"), int):
+    image_option = _IMAGE_PRICING.get(model)
+    if image_option is not None and isinstance(attempt.get("generated_image_count"), int):
         prompt = attempt.get("prompt_token_count")
         if not isinstance(prompt, int):
             return None, None
         count = attempt["generated_image_count"]
         image_size = str(attempt.get("image_size", "1K")).upper()
-        if image_size != "1K":
+        image_price = image_option["size_prices"].get(image_size)
+        if image_price is None:
             return None, None
+        image_rates = image_option["rates"]
         input_cost = prompt * image_rates["input"] / 1_000_000
-        image_cost = count * image_rates["image_1k_usd"]
+        image_cost = count * image_price
         return input_cost + image_cost, {
             "currency": "USD",
             "tier": "standard",
             "input_usd_per_million": image_rates["input"],
-            "image_usd_per_1k_image": image_rates["image_1k_usd"],
-            "effective_date": "2026-10-16",
+            f"image_usd_per_{image_size.lower()}_image": image_price,
+            "effective_date": MODEL_CATALOG_REVIEWED_DATE,
         }
-    rates = dict(_GEMINI_STANDARD_RATES.get(model, {})) or None
-    if model in {"gemini-3.6-flash", "gemini-3.8-flash"}:
-        if timestamp[:10] >= "2027-01-01":
-            rates = {"input": 1.50, "output": 7.50, "cached_input": 0.15}
+    text_option = _TEXT_PRICING.get(model)
+    date = timestamp[:10]
+    effective_date = MODEL_CATALOG_REVIEWED_DATE
+    if text_option is not None:
+        rates = standard_text_rates(text_option, date)
+        if text_option["scheduled_increase"] and date >= FLASH_RATE_CHANGE_DATE:
+            effective_date = FLASH_RATE_CHANGE_DATE
+    else:
+        rates = _DECISIONS_RATES if model == "gemini-decision-2" else None
     prompt = attempt.get("prompt_token_count")
     candidates = attempt.get("candidates_token_count")
     thoughts = attempt.get("thoughts_token_count")
@@ -224,12 +225,6 @@ def _attempt_cost(attempt: dict, *, timestamp: str) -> tuple[float | None, dict 
     input_cost = uncached * rates["input"] / 1_000_000
     cached_cost = cached * (rates["cached_input"] or 0) / 1_000_000
     output_cost = output * rates["output"] / 1_000_000
-    scheduled_rate_model = model in {"gemini-3.6-flash", "gemini-3.8-flash"}
-    effective_date = (
-        "2027-01-01"
-        if scheduled_rate_model and timestamp[:10] >= "2027-01-01"
-        else "2026-10-16"
-    )
     return input_cost + cached_cost + output_cost, {
         "currency": "USD",
         "tier": "standard",

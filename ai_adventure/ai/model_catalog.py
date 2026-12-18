@@ -6,126 +6,70 @@ from typing import Any
 from ai_adventure.ai.image_styles import DEFAULT_IMAGE_STYLE, normalize_image_style
 
 
-# Curated from the stable (GA) entries on Google's Gemini API model pages.
-# Ratings are comparative ten-point UI guidance, not exact pricing or benchmarks.
-# Preview, experimental, audio-only, embedding, and video-only models are excluded.
-MODEL_CATALOG_REVIEWED_DATE = "2026-10-22"
+# Stable models for standard Gemini Developer API text and image requests.
+# Ratings compare this catalog and are editorial, based on price and model positioning.
+MODEL_CATALOG_REVIEWED_DATE = "2026-12-16"
+FLASH_RATE_CHANGE_DATE = "2027-01-01"
 
 DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-lite-image"
 
+
+def _text_option(model, label, description, *, ratings, input_rate, output_rate, cached_rate,
+                 free_tier=True, faster_thinking="minimal", scheduled_increase=False):
+    return {
+        "value": model, "label": label, "description": description,
+        "cost_rating": ratings[0], "intelligence_rating": ratings[1], "speed_rating": ratings[2],
+        "url": f"https://aistudio.google.com/docs/models/{model}", "free_tier": free_tier,
+        "rates": {"input": input_rate, "output": output_rate, "cached_input": cached_rate},
+        "scheduled_increase": scheduled_increase, "faster_thinking": faster_thinking,
+    }
+
+
+def _image_option(model, label, description, *, ratings, input_rate, text_rate, image_rate, size_prices):
+    return {
+        "value": model, "label": label, "description": description,
+        "cost_rating": ratings[0], "quality_rating": ratings[1], "speed_rating": ratings[2],
+        "url": f"https://aistudio.google.com/docs/models/{model}", "free_tier": False,
+        "rates": {"input": input_rate, "output": text_rate, "image": image_rate},
+        "size_prices": size_prices,
+    }
+
+
 TEXT_MODEL_OPTIONS: tuple[dict[str, Any], ...] = (
-    {
-        "value": "gemini-3.8-flash",
-        "label": "Gemini 3.8 Flash",
-        "description": "Gemini 3.8 Flash supports reasoning, multimodal tasks, and structured output.",
-        "cost_rating": 6,
-        "intelligence_rating": 10,
-        "speed_rating": 8,
-        "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash",
-    },
-    {
-        "value": "gemini-3.7-flash",
-        "label": "Gemini 3.7 Flash",
-        "description": (
-            "Gemini 3.7 Flash is the next iteration in the Gemini 3 series of "
-            "highly-capable, natively multimodal, reasoning models."
-        ),
-        "cost_rating": 8,
-        "intelligence_rating": 10,
-        "speed_rating": 6,
-        "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash",
-    },
-    {
-        "value": "gemini-3.6-flash",
-        "label": "Gemini 3.6 Flash",
-        "description": (
-            "Gemini 3.6 Flash provides sustained frontier-level intelligence "
-            "optimized for real-world tasks at a higher speed and lower cost."
-        ),
-        "cost_rating": 6,
-        "intelligence_rating": 9,
-        "speed_rating": 8,
-        "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3.6-flash",
-    },
-    {
-        "value": "gemini-3.5-flash",
-        "label": "Gemini 3.5 Flash",
-        "description": (
-            "Gemini 3.5 Flash provides sustained frontier-level intelligence "
-            "optimized for real-world tasks at a higher speed and lower cost."
-        ),
-        "cost_rating": 6,
-        "intelligence_rating": 8,
-        "speed_rating": 8,
-        "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash",
-    },
-    {
-        "value": "gemini-3.5-flash-lite",
-        "label": "Gemini 3.5 Flash-Lite",
-        "description": (
-            "Gemini 3.5 Flash-Lite is a low-latency, cost-effective multimodal "
-            "model optimized for high-throughput, low-cost execution."
-        ),
-        "cost_rating": 4,
-        "intelligence_rating": 6,
-        "speed_rating": 9,
-        "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite",
-    },
-    {
-        "value": "gemini-3.1-flash-lite",
-        "label": "Gemini 3.1 Flash-Lite",
-        "description": (
-            "Gemini 3.1 Flash-Lite is a low-latency, cost-effective multimodal "
-            "model optimized for high-frequency, lightweight tasks."
-        ),
-        "cost_rating": 3,
-        "intelligence_rating": 5,
-        "speed_rating": 9,
-        "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite",
-    },
+    _text_option("gemini-4-carbon", "Gemini 4 Carbon", "Flagship reasoning for complex scenes and long-running plots.",
+                 ratings=(10, 10, 5), input_rate=4.0, output_rate=20.0, cached_rate=0.20,
+                 free_tier=False, faster_thinking="low"),
+    _text_option("gemini-4-neon", "Gemini 4 Neon", "Frontier reasoning with faster task completion than Carbon.",
+                 ratings=(9, 10, 7), input_rate=3.0, output_rate=15.0, cached_rate=0.15,
+                 free_tier=False, faster_thinking="low"),
+    _text_option("gemini-4-hydrogen", "Gemini 4 Hydrogen", "A faster Gemini 4 model for interactive narration and everyday tasks.",
+                 ratings=(7, 9, 8), input_rate=1.5, output_rate=7.5, cached_rate=0.075,
+                 faster_thinking="low"),
+    _text_option("gemini-3.8-flash", "Gemini 3.8 Flash", "The strongest Gemini 3 Flash model for complex reasoning and structured output.",
+                 ratings=(6, 9, 8), input_rate=0.75, output_rate=3.75, cached_rate=0.075,
+                 faster_thinking="low", scheduled_increase=True),
+    _text_option("gemini-3.6-flash", "Gemini 3.6 Flash", "General-purpose Flash with a minimal-thinking option for faster turns.",
+                 ratings=(6, 8, 9), input_rate=0.75, output_rate=3.75, cached_rate=0.075, scheduled_increase=True),
+    _text_option("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Low-latency text generation for everyday turns at a lower cost.",
+                 ratings=(4, 6, 9), input_rate=0.30, output_rate=2.50, cached_rate=0.03),
+    _text_option("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite", "Budget-friendly text generation for lightweight turns.",
+                 ratings=(3, 5, 9), input_rate=0.25, output_rate=1.50, cached_rate=0.025),
 )
 
 IMAGE_MODEL_OPTIONS: tuple[dict[str, Any], ...] = (
-    {
-        "value": "gemini-nano-banana-2.1",
-        "label": "Gemini Nano Banana 2.1",
-        "description": (
-            "Nano Banana 2.1 provides high-quality image generation and "
-            "conversational editing at a mainstream price point and low latency."
-        ),
-        "cost_rating": 6,
-        "quality_rating": 8,
-        "speed_rating": 8,
-        "url": "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1",
-    },
-    {
-        "value": "gemini-3.1-flash-lite-image",
-        "label": "Gemini 3.1 Flash-Lite Image (Nano Banana 2 Lite)",
-        "description": (
-            "Nano Banana 2 Lite is the efficiency specialist, offering ultra-low "
-            "latency and cost-effective image generation and editing."
-        ),
-        "cost_rating": 2,
-        "quality_rating": 6,
-        "speed_rating": 10,
-        "url": (
-            "https://ai.google.dev/gemini-api/docs/models/"
-            "gemini-3.1-flash-lite-image"
-        ),
-    },
-    {
-        "value": "gemini-3-pro-image",
-        "label": "Gemini 3 Pro Image (Nano Banana Pro)",
-        "description": (
-            "Nano Banana Pro is a sophisticated reasoning-driven engine for "
-            "professional-grade image editing and generation."
-        ),
-        "cost_rating": 10,
-        "quality_rating": 10,
-        "speed_rating": 4,
-        "url": "https://ai.google.dev/gemini-api/docs/models/gemini-3-pro-image",
-    },
+    _image_option("gemini-nano-banana-3", "Nano Banana 3", "Current flagship for detailed artwork and complex edits, with output up to 8K in the API.",
+                  ratings=(5, 10, 8), input_rate=1.50, text_rate=7.50, image_rate=30.0,
+                  size_prices={"1K": 0.0336, "2K": 0.0504, "4K": 0.113, "8K": 0.3402}),
+    _image_option("gemini-nano-banana-2.1", "Nano Banana 2.1", "General-purpose image generation and conversational edits, with API output up to 4K.",
+                  ratings=(5, 8, 8), input_rate=1.50, text_rate=7.50, image_rate=30.0,
+                  size_prices={"1K": 0.0336, "2K": 0.0504, "4K": 0.113}),
+    _image_option("gemini-3.1-flash-lite-image", "Nano Banana 2 Lite", "Fast 1K image generation and editing with the lowest input-token price in this picker.",
+                  ratings=(4, 6, 10), input_rate=0.25, text_rate=1.50, image_rate=30.0,
+                  size_prices={"1K": 0.0336}),
+    _image_option("gemini-3-pro-image", "Nano Banana Pro", "Earlier professional-grade model for detailed image generation and editing, up to 4K.",
+                  ratings=(10, 9, 4), input_rate=2.0, text_rate=12.0, image_rate=120.0,
+                  size_prices={"1K": 0.134, "2K": 0.134, "4K": 0.24}),
 )
 
 KNOWN_TEXT_MODELS = frozenset(option["value"] for option in TEXT_MODEL_OPTIONS)
@@ -139,8 +83,12 @@ def normalize_text_model(value: Any) -> str:
     """Returns an approved GA text-output model id."""
 
     model = _normalize_model_id(value)
+    if model == "gemini-4-argon":
+        return "gemini-4-carbon"
+    if model == "gemini-3.5-flash":
+        return "gemini-3.6-flash"
     if model in {
-        "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite",
+        "gemini-3.7-flash", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite",
         "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-pro", "gemini-1.5-flash",
     }:
         return "gemini-3.8-flash"
@@ -168,23 +116,15 @@ def image_model_metadata(value: Any) -> Mapping[str, Any]:
     return _IMAGE_MODEL_BY_VALUE[normalize_image_model(value)]
 
 
+def standard_text_rates(metadata: Mapping[str, Any], date: str) -> dict[str, float]:
+    """Return standard text rates at the specified ISO date."""
+    multiplier = 2 if metadata["scheduled_increase"] and date >= FLASH_RATE_CHANGE_DATE else 1
+    return {name: rate * multiplier for name, rate in metadata["rates"].items()}
+
+
 def thinking_config_for_text_model(model: Any, *, smarter: bool) -> dict[str, Any]:
-    """Returns the supported thinking control for one GA text model.
-
-    Interactions uses thinking levels. Gemini 3.7 rejects ``minimal``, so its
-    low-latency setting is ``low``.
-    """
-
-    clean_model = normalize_text_model(model)
-    return {
-        "thinking_level": (
-            "high"
-            if smarter
-            else "low"
-            if clean_model == "gemini-3.7-flash"
-            else "minimal"
-        )
-    }
+    """Return a thinking level accepted by the selected model."""
+    return {"thinking_level": "high" if smarter else text_model_metadata(model)["faster_thinking"]}
 
 
 def normalize_image_preferences(value: Any) -> dict[str, Any]:
