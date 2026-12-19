@@ -7,6 +7,7 @@ set "APP_NAME=AI Adventure Lightweight"
 set "ENTRYPOINT=main.py"
 if not defined PYTHON set "PYTHON=python"
 set "APP_ICON=ai_adventure\data\app_icon.ico"
+set "BUILD_METADATA=build\build-metadata\lightweight\build_metadata.json"
 set "LIGHTWEIGHT_RUNTIME_HOOK=ai_adventure\app\pyinstaller_lightweight_runtime.py"
 
 echo Building %APP_NAME% from "%CD%"
@@ -52,7 +53,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-"%PYTHON%" -m PyInstaller --log-level ERROR --noconfirm --noconsole --onefile --clean --windowed --name "%APP_NAME%" --add-data "ai_adventure\data\context;ai_adventure\data\context" --add-data "%APP_ICON%;ai_adventure\data" --add-data "ai_adventure\images;ai_adventure\images" --add-data "ai_adventure\data\species;ai_adventure\data\species" --add-data "ai_adventure\data\characters;ai_adventure\data\characters" --add-data "ai_adventure\data\templates;ai_adventure\data\templates" --add-data "ai_adventure\data\reagents;ai_adventure\data\reagents" --add-data "ai_adventure\data\tutorial;ai_adventure\data\tutorial" --add-data "ai_adventure\audio\music_tracks;ai_adventure\audio\music_tracks" --add-data "ai_adventure\audio\sound_effects;ai_adventure\audio\sound_effects" --add-data "ai_adventure\audio\background_ambience_tracks;ai_adventure\audio\background_ambience_tracks" --icon "%APP_ICON%" --runtime-hook "%LIGHTWEIGHT_RUNTIME_HOOK%" --exclude-module "ai_adventure.audio.tts" --exclude-module "ai_adventure.audio.tts.tts_manager" --exclude-module "kokoro_onnx" --exclude-module "pykokoro" --exclude-module "onnxruntime" --exclude-module "soundfile" --exclude-module "edge_tts" --exclude-module "piper" --exclude-module "piper_tts" --exclude-module "pyttsx3" --exclude-module "espeakng_loader" --exclude-module "phonemizer" --exclude-module "language_tags" --collect-submodules "google.genai._gaos" --hidden-import "google.genai" --hidden-import "PySide6.QtCore" --hidden-import "PySide6.QtGui" --hidden-import "PySide6.QtWidgets" "%ENTRYPOINT%"
+"%PYTHON%" -m ai_adventure.app.build_support --stamp-build lightweight
+if errorlevel 1 exit /b 1
+
+"%PYTHON%" -m PyInstaller --log-level ERROR --noconfirm --noconsole --onefile --clean --windowed --name "%APP_NAME%" --add-data "%BUILD_METADATA%;ai_adventure" --add-data "ai_adventure\data\context;ai_adventure\data\context" --add-data "%APP_ICON%;ai_adventure\data" --add-data "ai_adventure\images;ai_adventure\images" --add-data "ai_adventure\data\species;ai_adventure\data\species" --add-data "ai_adventure\data\characters;ai_adventure\data\characters" --add-data "ai_adventure\data\templates;ai_adventure\data\templates" --add-data "ai_adventure\data\reagents;ai_adventure\data\reagents" --add-data "ai_adventure\data\tutorial;ai_adventure\data\tutorial" --add-data "ai_adventure\audio\music_tracks;ai_adventure\audio\music_tracks" --add-data "ai_adventure\audio\sound_effects;ai_adventure\audio\sound_effects" --add-data "ai_adventure\audio\background_ambience_tracks;ai_adventure\audio\background_ambience_tracks" --icon "%APP_ICON%" --runtime-hook "%LIGHTWEIGHT_RUNTIME_HOOK%" --exclude-module "ai_adventure.audio.tts" --exclude-module "ai_adventure.audio.tts.tts_manager" --exclude-module "kokoro_onnx" --exclude-module "pykokoro" --exclude-module "onnxruntime" --exclude-module "soundfile" --exclude-module "edge_tts" --exclude-module "piper" --exclude-module "piper_tts" --exclude-module "pyttsx3" --exclude-module "espeakng_loader" --exclude-module "phonemizer" --exclude-module "language_tags" --collect-submodules "google.genai._gaos" --hidden-import "google.genai" --hidden-import "PySide6.QtCore" --hidden-import "PySide6.QtGui" --hidden-import "PySide6.QtWidgets" "%ENTRYPOINT%"
 
 if errorlevel 1 (
     echo.

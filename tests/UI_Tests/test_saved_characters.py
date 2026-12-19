@@ -245,7 +245,7 @@ class SavedCharacterTests(QtTestCase):
         self.assertEqual(len(self.library.list()), 3)
 
     def test_saved_characters_follow_saves_and_import_old_profiles_once(self):
-        paths = AppPaths(self.root, self.root / "game-saves", self.root / "logs", self.root / "log.txt")
+        paths = AppPaths(self.root, self.root / "game-saves", self.root / "logs")
         self.assertEqual(paths.saved_characters_dir, paths.saves_dir / "saved_characters")
         old_library = SavedCharacterLibrary(paths.legacy_saved_character_dirs[0])
         character_id = old_library.save(self.profile, library_name="My Investigator")

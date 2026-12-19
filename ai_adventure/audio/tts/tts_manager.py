@@ -4,9 +4,9 @@ import logging
 import os
 import re
 import tempfile
+import time
 import uuid
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 import importlib
 from pathlib import Path
 from collections.abc import Callable
@@ -16,6 +16,7 @@ from ai_adventure.audio.ssmd import strip_ssmd_markup_for_plain_tts
 from ai_adventure.audio.pronunciation import (
     strip_phoneme_overrides,
 )
+from ai_adventure.audio.tts_request import TTSRequest
 from ai_adventure.audio.tts_settings import (
     normalize_narrator_voice_spec,
     parse_voice_blend_spec,
@@ -107,20 +108,12 @@ def _configure_kokoro_cli_no_console_windows() -> None:
     cli_wrapper._ai_adventure_no_console = True
 
 
-@dataclass(frozen=True)
-class TTSRequest:
-    """A single text-to-speech synthesis request."""
-
-    text: str
-    voice: str
-    speed: float = 1.0
-    language: str = "en-us"
-
-
 class TTSEngine(ABC):
     """Abstract text-to-speech engine."""
 
     DEFAULT_VOICE: ClassVar[str] = ""
+    backend: ClassVar[str] = "unknown"
+    model: str | None = None
 
     def get_available_voices(self) -> dict[str, str]:
         """Returns display-name-to-engine-voice mappings."""
@@ -142,6 +135,7 @@ class PyKokoroTTSEngine(TTSEngine):
 
     DEFAULT_VOICE: ClassVar[str] = DEFAULT_NARRATOR_VOICE
     AVAILABLE_VOICES: ClassVar[dict[str, str]] = KOKORO_VOICES
+    backend = "pykokoro"
 
     def __init__(
         self,
@@ -168,6 +162,7 @@ class PyKokoroTTSEngine(TTSEngine):
         self.model_quality: PykokoroModelQuality = _normalize_pykokoro_model_quality(
             model_quality
         )
+        self.model = f"kokoro-{self.model_quality}"
         self._pipeline_cache: dict[tuple[str, float, str], Any] = {}
         LOGGER.info("PyKokoro TTS initialized with %s model quality.", self.model_quality)
 
@@ -181,21 +176,34 @@ class PyKokoroTTSEngine(TTSEngine):
 
         import soundfile as sf
 
-        clean_text = sanitize_english_text(strip_phoneme_overrides(request.text))
+        metrics = request.metrics
+        clean_text = sanitize_english_text(
+            strip_phoneme_overrides(request.text),
+            normalization=metrics.normalization if metrics is not None else None,
+        )
+        if metrics is not None:
+            metrics.prepared_characters = len(clean_text)
         if not clean_text:
+            if metrics is not None:
+                metrics.failure_reason = "empty_prepared_text"
             raise ValueError("Cannot synthesize empty text.")
 
         output_path = self.output_directory / f"ai_adventure_tts_{uuid.uuid4().hex}.wav"
         voice_spec = normalize_narrator_voice_spec(request.voice or self.DEFAULT_VOICE)
         speed = max(0.5, min(2.0, float(request.speed)))
         language_code = str(request.language or "en-us").strip() or "en-us"
+        if metrics is not None:
+            metrics.language = language_code
         pipeline = self._pipeline_for(voice_spec, speed, language_code)
         result = pipeline.run(clean_text)
+        sample_rate = int(getattr(result, "sample_rate", 24000) or 24000)
         sf.write(
             str(output_path),
             result.audio,
-            int(getattr(result, "sample_rate", 24000) or 24000),
+            sample_rate,
         )
+        if metrics is not None:
+            metrics.audio_ms = round(len(result.audio) * 1000 / sample_rate, 2)
         return output_path
 
     def _pipeline_for(self, voice_spec: str, speed: float, language_code: str) -> Any:
@@ -247,6 +255,7 @@ class KokoroOnnxTTSEngine(TTSEngine):
 
     DEFAULT_VOICE: ClassVar[str] = DEFAULT_NARRATOR_VOICE
     AVAILABLE_VOICES: ClassVar[dict[str, str]] = KOKORO_VOICES
+    backend = "kokoro_onnx"
     LANGUAGE_BY_VOICE_PREFIX: ClassVar[dict[str, str]] = {
         "a": "en-us",
         "b": "en-gb",
@@ -271,6 +280,7 @@ class KokoroOnnxTTSEngine(TTSEngine):
         from kokoro_onnx import Kokoro
 
         self.model_path = Path(model_path)
+        self.model = self.model_path.name
         self.voices_path = Path(voices_path)
         self.output_directory = Path(output_directory or tempfile.gettempdir())
         self.output_directory.mkdir(parents=True, exist_ok=True)
@@ -294,9 +304,17 @@ class KokoroOnnxTTSEngine(TTSEngine):
 
         import soundfile as sf
 
-        annotated_text = sanitize_english_text(strip_phoneme_overrides(request.text))
+        metrics = request.metrics
+        annotated_text = sanitize_english_text(
+            strip_phoneme_overrides(request.text),
+            normalization=metrics.normalization if metrics is not None else None,
+        )
         clean_text = strip_ssmd_markup_for_plain_tts(annotated_text)
+        if metrics is not None:
+            metrics.prepared_characters = len(clean_text)
         if not clean_text:
+            if metrics is not None:
+                metrics.failure_reason = "empty_prepared_text"
             raise ValueError("Cannot synthesize empty text.")
 
         output_path = self.output_directory / f"ai_adventure_tts_{uuid.uuid4().hex}.wav"
@@ -308,6 +326,8 @@ class KokoroOnnxTTSEngine(TTSEngine):
             language_voice_id[:1].lower(),
             str(request.language or "en-us").strip() or "en-us",
         )
+        if metrics is not None:
+            metrics.language = language_code
 
         create_kwargs: dict[str, Any] = {
             "voice": voice,
@@ -320,6 +340,8 @@ class KokoroOnnxTTSEngine(TTSEngine):
             **create_kwargs,
         )
         sf.write(str(output_path), samples, sample_rate)
+        if metrics is not None:
+            metrics.audio_ms = round(len(samples) * 1000 / sample_rate, 2)
         return output_path
 
     def _voice_for_spec(self, voice_spec: str) -> Any:
@@ -364,17 +386,28 @@ class TTSManager:
     def synthesize_to_file(self, request: TTSRequest) -> Path | None:
         """Synthesizes speech using the active engine, if available."""
 
-        self._ensure_engine()
+        metrics = request.metrics
+        initialization_ms = self._ensure_engine()
+        if metrics is not None:
+            metrics.initialization_ms = initialization_ms
 
         if self.engine is None:
+            if metrics is not None:
+                metrics.failure_reason = "engine_unavailable"
             if self.disabled_reason:
                 LOGGER.warning("TTS is unavailable: %s", self.disabled_reason)
             return None
 
+        if metrics is not None:
+            metrics.backend = self.engine.backend
+            metrics.model = self.engine.model
         try:
             return self.engine.synthesize_to_file(request)
         except Exception as error:
-            LOGGER.warning("TTS synthesis failed: %s", error)
+            if metrics is not None:
+                metrics.failure_reason = metrics.failure_reason or "engine_error"
+                metrics.error_type = type(error).__name__
+            LOGGER.warning("TTS synthesis failed (%s).", type(error).__name__)
             return None
 
     def get_available_voices(self) -> dict[str, str]:
@@ -393,12 +426,13 @@ class TTSManager:
 
         return self.engine.get_default_voice()
 
-    def _ensure_engine(self) -> None:
-        """Lazily initializes an engine before first synthesis."""
+    def _ensure_engine(self) -> float | None:
+        """Lazily initialize the engine and return the time spent if attempted."""
 
         if self.engine is not None or self._engine_factory is None:
-            return
+            return None
 
+        started = time.perf_counter()
         try:
             self.engine = self._engine_factory()
             self._engine_factory = None
@@ -407,6 +441,7 @@ class TTSManager:
             self.disabled_reason = f"Failed to initialize TTS engine: {error}"
             self._engine_factory = None
             LOGGER.warning(self.disabled_reason)
+        return round((time.perf_counter() - started) * 1000, 2)
 
 
 def create_tts_manager(

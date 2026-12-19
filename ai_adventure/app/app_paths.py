@@ -18,13 +18,11 @@ class AppPaths:
         local_app_data_dir: Device-local root used for credentials and receipts.
         saves_dir: Directory containing save folders.
         logs_dir: Directory containing log files.
-        log_file: Main application log file.
     """
 
     app_data_dir: Path
     saves_dir: Path
     logs_dir: Path
-    log_file: Path
     local_app_data_dir: Path | None = None
 
     @property
@@ -187,9 +185,13 @@ class AppPaths:
     def kokoro_model_path(self) -> Path:
         """Returns the best known Kokoro ONNX model path."""
 
+        full_model = self.package_tts_dir / "kokoro-v1.0.onnx"
+        fp16_model = self.package_tts_dir / "kokoro-v1.0.fp16.onnx"
+        prefer_fp16 = os.getenv("AI_ADVENTURE_KOKORO_PRECISION", "").casefold() == "fp16"
+        package_models = (fp16_model, full_model) if prefer_fp16 else (full_model, fp16_model)
         return self._first_existing_path(
             os.getenv("AI_ADVENTURE_KOKORO_MODEL_PATH"),
-            self.package_tts_dir / "kokoro-v1.0.onnx",
+            *package_models,
             self.tts_models_dir / "kokoro" / "kokoro-v1.0.onnx",
             self.repo_root / "models" / "tts" / "kokoro" / "kokoro-v1.0.onnx",
             self.legacy_app_dir / "models" / "tts" / "kokoro" / "kokoro-v1.0.onnx",
@@ -247,7 +249,6 @@ class AppPaths:
         sounds_dir = app_data_dir / "sounds"
         images_dir = app_data_dir / "images"
         tts_output_dir = app_data_dir / "tts_cache"
-        log_file = logs_dir / "ai_adventure.log"
 
         saves_dir.mkdir(parents=True, exist_ok=True)
         logs_dir.mkdir(parents=True, exist_ok=True)
@@ -259,7 +260,6 @@ class AppPaths:
             app_data_dir=app_data_dir,
             saves_dir=saves_dir,
             logs_dir=logs_dir,
-            log_file=log_file,
             local_app_data_dir=local_app_data_dir,
         )
 

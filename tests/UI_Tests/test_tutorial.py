@@ -44,7 +44,7 @@ class TutorialTests(QtTestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         (root / "saves").mkdir()
-        self.paths = AppPaths(root, root / "saves", root, root / "application.log")
+        self.paths = AppPaths(root, root / "saves", root)
         self.addCleanup(apply_application_theme, "Light")
 
     def make_window(self):

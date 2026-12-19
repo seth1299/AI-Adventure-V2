@@ -8,8 +8,10 @@ set "ENTRYPOINT=main.py"
 if not defined PYTHON set "PYTHON=%~dp0.venv\Scripts\python.exe"
 set "PYGAME_HIDE_SUPPORT_PROMPT=1"
 set "TTS_MODEL=ai_adventure\audio\tts\kokoro-v1.0.onnx"
+if /i "%AI_ADVENTURE_KOKORO_PRECISION%"=="fp16" set "TTS_MODEL=ai_adventure\audio\tts\kokoro-v1.0.fp16.onnx"
 set "TTS_VOICES=ai_adventure\audio\tts\voices-v1.0.bin"
 set "APP_ICON=ai_adventure\data\app_icon.ico"
+set "BUILD_METADATA=build\build-metadata\standard\build_metadata.json"
 
 echo Building %APP_NAME% from "%CD%"
 echo.
@@ -50,6 +52,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
+"%PYTHON%" -m ai_adventure.app.build_support --stamp-build standard
+if errorlevel 1 exit /b 1
+
 "%PYTHON%" -m PyInstaller ^
     --log-level ERROR ^
     --noconfirm ^
@@ -58,6 +63,7 @@ if errorlevel 1 (
     --clean ^
     --windowed ^
     --name "%APP_NAME%" ^
+    --add-data "%BUILD_METADATA%;ai_adventure" ^
     --add-data "ai_adventure\data\context;ai_adventure\data\context" ^
     --add-data "ai_adventure\data\species;ai_adventure\data\species" ^
     --add-data "ai_adventure\data\characters;ai_adventure\data\characters" ^

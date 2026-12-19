@@ -141,7 +141,7 @@ class NewGameOpeningTests(QtTestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         paths = AppPaths(app_data_dir=self.root, saves_dir=self.root / "saves",
-                         logs_dir=self.root / "logs", log_file=self.root / "logs" / "app.log",
+                         logs_dir=self.root / "logs",
                          local_app_data_dir=self.root)
         paths.saves_dir.mkdir()
         for name, value in (("is_playtesting_build", True), ("_create_narration_player", None)):

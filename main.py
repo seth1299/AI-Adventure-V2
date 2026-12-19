@@ -21,7 +21,7 @@ def main() -> int:
     """
 
     app_paths = AppPaths.create()
-    configure_logging(app_paths.log_file)
+    configure_logging(app_paths.logs_dir)
 
     logging.info("Starting AI Adventure application.")
 

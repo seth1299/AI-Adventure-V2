@@ -17,6 +17,7 @@ from ai_adventure.ai.model_catalog import (
     TEXT_MODEL_OPTIONS, standard_text_rates,
 )
 from ai_adventure.app.app_paths import AppPaths
+from ai_adventure.app.run_identity import SESSION_ID, app_build_id
 
 
 LOGGER = logging.getLogger(__name__)
@@ -117,7 +118,7 @@ def measured_operation(function):
                     "tokens": metrics.tokens,
                     "latency_ms": latency_ms,
                     "succeeded": succeeded,
-                }, sort_keys=True))
+                }, sort_keys=True), extra={"operation_id": metrics.operation_id})
             finally:
                 CURRENT_METRICS.reset(token)
     return measured
@@ -159,12 +160,13 @@ def record_attempt(*, label, model, attempt, started, response=None, degraded=Fa
         for key, value in usage.items():
             if isinstance(value, int) and not isinstance(value, bool):
                 metrics.tokens[key] = (metrics.tokens[key] or 0) + value
+    operation_id = metrics.operation_id if metrics else None
     LOGGER.info("Gemini request metrics: %s", json.dumps({
-        "operation_id": metrics.operation_id if metrics else None,
+        "operation_id": operation_id,
         "request_label": label, "model": model, "attempt": attempt,
         "latency_ms": latency_ms,
         "succeeded": succeeded, "degraded": degraded, **usage,
-    }, sort_keys=True))
+    }, sort_keys=True), extra={"operation_id": operation_id})
 
 
 @contextmanager
@@ -257,6 +259,8 @@ def _build_benchmark_record(metrics, *, finished_at, latency_ms, succeeded):
         "provider": "google_gemini",
         "schema_version": 1,
         "timestamp_utc": finished_at,
+        "build_id": app_build_id(),
+        "session_id": SESSION_ID,
         "operation_id": metrics.operation_id,
         "message_id": metrics.message_id,
         "operation": metrics.operation,

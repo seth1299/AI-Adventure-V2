@@ -170,7 +170,6 @@ class InventoryUiTests(QtTestCase):
                 app_data_dir=root,
                 saves_dir=root / "saves",
                 logs_dir=root / "logs",
-                log_file=root / "logs" / "ai_adventure.log",
                 local_app_data_dir=root,
             )
             paths.saves_dir.mkdir()

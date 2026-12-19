@@ -8,6 +8,7 @@ set "ENTRYPOINT=main.py"
 if not defined PYTHON set "PYTHON=%~dp0.venv\Scripts\python.exe"
 set "PYGAME_HIDE_SUPPORT_PROMPT=1"
 set "APP_ICON=ai_adventure\data\app_icon.ico"
+set "BUILD_METADATA=build\build-metadata\playtesting\build_metadata.json"
 set "PLAYTESTING_RUNTIME_HOOK=ai_adventure\app\pyinstaller_playtesting_runtime.py"
 set "PLAYTESTING_REQUIREMENTS=playtesting_requirements.txt"
 set "WINDOW_MODE=--noconsole"
@@ -49,7 +50,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-"%PYTHON%" -m PyInstaller --log-level ERROR --noconfirm %WINDOW_MODE% --onefile --clean --name "%APP_NAME%" --add-data "%APP_ICON%;ai_adventure\data" --add-data "ai_adventure\images;ai_adventure\images" --add-data "ai_adventure\data\species;ai_adventure\data\species" --add-data "ai_adventure\data\characters;ai_adventure\data\characters" --add-data "ai_adventure\data\templates;ai_adventure\data\templates" --add-data "ai_adventure\data\reagents;ai_adventure\data\reagents" --add-data "ai_adventure\data\tutorial;ai_adventure\data\tutorial" --icon "%APP_ICON%" --runtime-hook "%PLAYTESTING_RUNTIME_HOOK%" --exclude-module "ai_adventure.ai.gemini_service" --exclude-module "ai_adventure.audio.narration" --exclude-module "ai_adventure.audio.sound_manager" --exclude-module "ai_adventure.audio.tts" --exclude-module "ai_adventure.audio.tts.tts_manager" --exclude-module "google" --exclude-module "google.genai" --exclude-module "rapidfuzz" --exclude-module "pygame" --exclude-module "pygame_ce" --exclude-module "kokoro_onnx" --exclude-module "pykokoro" --exclude-module "onnxruntime" --exclude-module "soundfile" --exclude-module "edge_tts" --exclude-module "piper" --exclude-module "piper_tts" --exclude-module "pyttsx3" --exclude-module "espeakng_loader" --exclude-module "phonemizer" --exclude-module "language_tags" --hidden-import "PySide6.QtCore" --hidden-import "PySide6.QtGui" --hidden-import "PySide6.QtWidgets" "%ENTRYPOINT%"
+"%PYTHON%" -m ai_adventure.app.build_support --stamp-build playtesting
+if errorlevel 1 exit /b 1
+
+"%PYTHON%" -m PyInstaller --log-level ERROR --noconfirm %WINDOW_MODE% --onefile --clean --name "%APP_NAME%" --add-data "%BUILD_METADATA%;ai_adventure" --add-data "%APP_ICON%;ai_adventure\data" --add-data "ai_adventure\images;ai_adventure\images" --add-data "ai_adventure\data\species;ai_adventure\data\species" --add-data "ai_adventure\data\characters;ai_adventure\data\characters" --add-data "ai_adventure\data\templates;ai_adventure\data\templates" --add-data "ai_adventure\data\reagents;ai_adventure\data\reagents" --add-data "ai_adventure\data\tutorial;ai_adventure\data\tutorial" --icon "%APP_ICON%" --runtime-hook "%PLAYTESTING_RUNTIME_HOOK%" --exclude-module "ai_adventure.ai.gemini_service" --exclude-module "ai_adventure.audio.narration" --exclude-module "ai_adventure.audio.sound_manager" --exclude-module "ai_adventure.audio.tts" --exclude-module "ai_adventure.audio.tts.tts_manager" --exclude-module "google" --exclude-module "google.genai" --exclude-module "rapidfuzz" --exclude-module "pygame" --exclude-module "pygame_ce" --exclude-module "kokoro_onnx" --exclude-module "pykokoro" --exclude-module "onnxruntime" --exclude-module "soundfile" --exclude-module "edge_tts" --exclude-module "piper" --exclude-module "piper_tts" --exclude-module "pyttsx3" --exclude-module "espeakng_loader" --exclude-module "phonemizer" --exclude-module "language_tags" --hidden-import "PySide6.QtCore" --hidden-import "PySide6.QtGui" --hidden-import "PySide6.QtWidgets" "%ENTRYPOINT%"
 
 if errorlevel 1 (
     echo.

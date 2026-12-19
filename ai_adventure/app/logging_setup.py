@@ -1,67 +1,102 @@
 from __future__ import annotations
 
+import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from ai_adventure.app.features import is_playtesting_build
+from ai_adventure.app.run_identity import SESSION_ID, app_build_id
 
 
 _initialized_log_files: set[Path] = set()
+_LOG_CATEGORIES = ("debug", "info", "error", "exception")
 
 
-class HumanReadableLogFormatter(logging.Formatter):
-    """Format one record as labeled lines, followed by one blank line."""
+class JsonLinesLogFormatter(logging.Formatter):
+    """Serialize one log record as one JSON object."""
 
     def format(self, record: logging.LogRecord) -> str:
-        timestamp = datetime.fromtimestamp(record.created).astimezone().isoformat(timespec="seconds")
-        lines = [
-            f"Severity: {record.levelname}",
-            f"File: {record.name} ({record.filename}:{record.lineno})",
-            f"Function: {record.funcName}",
-            f"Date/Time: {timestamp}",
-            f"Message ID: {uuid4().hex}",
-            f"Message: {record.getMessage().rstrip()}",
-        ]
-        if record.exc_info:
-            lines.append("Exception:\n" + self.formatException(record.exc_info))
+        payload = {
+            "schema_version": 1,
+            "timestamp_utc": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(timespec="milliseconds"),
+            "severity": record.levelname,
+            "logger": record.name,
+            "filename": record.filename,
+            "line": record.lineno,
+            "function": record.funcName,
+            "thread": record.threadName,
+            "build_id": app_build_id(),
+            "session_id": SESSION_ID,
+            "record_id": uuid4().hex,
+            "message": record.getMessage(),
+        }
+        operation_id = getattr(record, "operation_id", None)
+        if isinstance(operation_id, str):
+            payload["operation_id"] = operation_id
+        tts_metrics = getattr(record, "tts_metrics", None)
+        if isinstance(tts_metrics, dict):
+            payload["tts"] = tts_metrics
+        if record.exc_info and record.exc_info[0] is not None:
+            payload["exception_type"] = record.exc_info[0].__name__
+            payload["traceback"] = self.formatException(record.exc_info)
         if record.stack_info:
-            lines.append("Stack:\n" + self.formatStack(record.stack_info))
-        return "\n".join(lines).rstrip() + "\n"
+            payload["stack"] = self.formatStack(record.stack_info)
+        return json.dumps(payload, separators=(",", ":"))
 
 
 class ApplicationFileHandler(logging.FileHandler):
-    """Append records with standard logging locking and per-record flushing."""
+    """Write only records in the handler's category."""
+
+    def __init__(self, log_file: Path, category: str) -> None:
+        super().__init__(log_file, mode="a", encoding="utf-8", delay=True)
+        self.category = category
+
+    def filter(self, record: logging.LogRecord) -> bool | logging.LogRecord:
+        if record.exc_info and record.exc_info[0] is not None:
+            category = "exception"
+        elif record.levelno >= logging.ERROR:
+            category = "error"
+        elif record.levelno >= logging.INFO:
+            category = "info"
+        else:
+            category = "debug"
+        return category == self.category and super().filter(record)
 
     def _open(self):
         Path(self.baseFilename).parent.mkdir(parents=True, exist_ok=True)
         return super()._open()
 
 
-def configure_logging(log_file: Path) -> None:
-    """Reset the log once per process/path, then append throughout the run.
+def configure_logging(logs_dir: Path) -> None:
+    """Route records to four files. Reset each file once per process/path.
 
-    Reconfiguration replaces our handler without erasing the session.
+    Reconfiguration replaces our handlers without erasing the session.
     DEBUG records are written only by the playtesting build.
     """
-    log_file = Path(log_file).resolve()
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    root_logger = logging.getLogger()
+    logs_dir = Path(logs_dir).resolve()
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    formatter = JsonLinesLogFormatter()
     level = logging.DEBUG if is_playtesting_build() else logging.INFO
+    handlers = []
+    for category in _LOG_CATEGORIES:
+        log_file = logs_dir / f"{category}.jsonl"
+        if log_file not in _initialized_log_files:
+            log_file.write_text("", encoding="utf-8")
+            _initialized_log_files.add(log_file)
+        handler = ApplicationFileHandler(log_file, category)
+        handler.setLevel(level)
+        handler.setFormatter(formatter)
+        handlers.append(handler)
+
+    root_logger = logging.getLogger()
     root_logger.setLevel(level)
     for handler in root_logger.handlers[:]:
         if isinstance(handler, ApplicationFileHandler):
             root_logger.removeHandler(handler)
             handler.close()
 
-    if log_file not in _initialized_log_files:
-        with log_file.open("w", encoding="utf-8"):
-            pass
-        _initialized_log_files.add(log_file)
-
-    handler = ApplicationFileHandler(log_file, mode="a", encoding="utf-8")
-    handler.setLevel(level)
-    handler.setFormatter(HumanReadableLogFormatter())
-    root_logger.addHandler(handler)
-    logging.info("Logging configured. Log file: %s", log_file)
+    for handler in handlers:
+        root_logger.addHandler(handler)
+    logging.info("Application logging configured at %s level.", logging.getLevelName(level))

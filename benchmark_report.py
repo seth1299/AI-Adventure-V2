@@ -4,6 +4,7 @@ Examples:
     python benchmark_report.py
     python benchmark_report.py --since 2026-10-01
     python benchmark_report.py --json --log C:/path/to/gemini_benchmark.jsonl
+    python benchmark_report.py --build-id BUILD_ID --session-id SESSION_ID
 
 Cost fields are estimates at the standard Gemini API rates stored with each
 operation. Unknown rates and operations with missing usage are reported as
@@ -24,8 +25,11 @@ from ai_adventure.ai.request_metrics import message_type_for_operation
 from ai_adventure.app.app_paths import AppPaths
 
 
-def read_records(path: Path, since: date | None = None) -> tuple[list[dict[str, Any]], int]:
-    """Read valid operation rows, optionally keeping rows on/after a UTC date."""
+def read_records(
+    path: Path, since: date | None = None, *,
+    build_id: str | None = None, session_id: str | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Read valid operation rows matching any supplied report filters."""
     records: list[dict[str, Any]] = []
     malformed = 0
     if not path.exists():
@@ -50,8 +54,13 @@ def read_records(path: Path, since: date | None = None) -> tuple[list[dict[str, 
             except (KeyError, ValueError):
                 malformed += 1
                 continue
-            if cutoff is None or timestamp.astimezone(timezone.utc) >= cutoff:
-                records.append(record)
+            if cutoff is not None and timestamp.astimezone(timezone.utc) < cutoff:
+                continue
+            if build_id is not None and record.get("build_id") != build_id:
+                continue
+            if session_id is not None and record.get("session_id") != session_id:
+                continue
+            records.append(record)
     return records, malformed
 
 
@@ -214,17 +223,28 @@ def build_report(records: list[dict[str, Any]], *, since: date | None = None,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--since", type=date.fromisoformat, help="Include UTC records on/after YYYY-MM-DD.")
+    parser.add_argument("--build-id", help="Include only records with this build ID.")
+    parser.add_argument("--session-id", help="Include only records with this session ID.")
     parser.add_argument("--log", type=Path, default=AppPaths.create().benchmark_log_file,
                         help="Path to gemini_benchmark.jsonl.")
     parser.add_argument("--json", action="store_true", help="Print the complete report as JSON.")
     args = parser.parse_args()
-    records, malformed = read_records(args.log, args.since)
+    filters = {key: value for key, value in (
+        ("build_id", args.build_id), ("session_id", args.session_id),
+    ) if value is not None}
+    records, malformed = read_records(args.log, args.since, **filters)
     report = build_report(records, since=args.since, malformed_records=malformed)
+    if filters:
+        report["filters"] = filters
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
     print(f"Benchmark log: {args.log}")
     print(f"Period start (UTC): {report['period_start_utc'] or 'all available records'}")
+    if args.build_id is not None:
+        print(f"Build ID: {args.build_id}")
+    if args.session_id is not None:
+        print(f"Session ID: {args.session_id}")
     print(f"Operations: {report['operation_count']} ({report['successful_operation_count']} succeeded, "
           f"{report['failed_operation_count']} failed)")
     print(f"Successful story messages: {report['successful_story_message_count']}")

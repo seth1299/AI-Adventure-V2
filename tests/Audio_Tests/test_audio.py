@@ -15,6 +15,7 @@ from unittest.mock import patch
 from ai_adventure.app.app_paths import AppPaths
 from ai_adventure.audio.narration import (
     GeneratedNarrationChunk,
+    NarrationChunk,
     NarrationPlayer,
     _merge_compatible_narration_chunks,
     build_narration_chunks,
@@ -22,6 +23,7 @@ from ai_adventure.audio.narration import (
     normalize_tts_time_text,
     sanitize_tts_text,
 )
+from ai_adventure.audio.tts_request import TTSSynthesisMetrics
 from ai_adventure.audio.ssmd import strip_ssmd_markup_for_plain_tts
 from ai_adventure.audio.tts_settings import (
     build_voice_blend_spec,
@@ -50,6 +52,7 @@ from ai_adventure.audio.tts.tts_manager import (
     TTSRequest,
     _BenignPhonemizerWarningFilter,
 )
+from ai_adventure.text_sanitization import EnglishTextNormalization
 
 
 class AudioTests(unittest.TestCase):
@@ -583,10 +586,12 @@ class AudioTests(unittest.TestCase):
                     voices_path=voices_path,
                     output_directory=temp_dir,
                 )
+                metrics = TTSSynthesisMetrics()
                 engine.synthesize_to_file(
                     TTSRequest(
-                        text='The [Qh’thala]{ph="kəˈθɑlə"} waits.',
+                        text='The [Qh’thala]{ph="kəˈθɑlə"} waits. 水',
                         voice="af_sarah",
+                        metrics=metrics,
                     )
                 )
             finally:
@@ -602,6 +607,61 @@ class AudioTests(unittest.TestCase):
         self.assertEqual(create_calls[0][0], "The Qh'thala waits.")
         self.assertNotIn("is_phonemes", create_calls[0][1])
         self.assertEqual(len(writes), 1)
+        self.assertEqual(metrics.prepared_characters, len(create_calls[0][0]))
+        self.assertEqual(metrics.normalization.unsupported_unicode_characters, 1)
+        self.assertEqual(metrics.language, "en-us")
+        self.assertGreater(metrics.audio_ms, 0)
+
+    def test_tts_metrics_correlate_generated_failed_and_muted_chunks(self) -> None:
+        class FakeEngine(tts_manager.TTSEngine):
+            backend = "kokoro_onnx"
+            model = "fixture.onnx"
+
+            def synthesize_to_file(self, request: TTSRequest) -> Path:
+                request.metrics.prepared_characters = len(request.text)
+                if request.text.startswith("Fail"):
+                    raise ValueError("private narration")
+                request.metrics.audio_ms = 500
+                return Path("fixture.wav")
+
+        source = "Café opens 水."
+        normalization = EnglishTextNormalization()
+        chunks = build_narration_chunks(source, normalization=normalization)
+        chunks += [NarrationChunk("Fail", "Fail"), NarrationChunk("Muted", "Muted", is_player=True)]
+        player = NarrationPlayer.__new__(NarrationPlayer)
+        player.tts_manager = tts_manager.TTSManager(engine_factory=FakeEngine)
+        player.enabled = player.narrator_enabled = True
+        player.player_enabled = False
+        player.volume = player.speed = player.player_volume = player.player_speed = 1.0
+        player._session_id = 9
+        player._state_lock = threading.Lock()
+        player._generation_lock = threading.Lock()
+        audio_queue: queue.Queue[GeneratedNarrationChunk | None] = queue.Queue()
+
+        with self.assertLogs("ai_adventure.audio", level="INFO") as captured:
+            player._produce_chunks(
+                9, chunks, audio_queue, "af_sarah",
+                input_characters=len(source),
+                unsupported_unicode_characters=normalization.unsupported_unicode_characters,
+            )
+
+        generated, failed, summary = [r.tts_metrics for r in captured.records if hasattr(r, "tts_metrics")]
+        self.assertEqual({r["narration_id"] for r in (generated, failed, summary)}, {summary["narration_id"]})
+        self.assertEqual(generated["status"], "generated")
+        self.assertEqual(generated["backend"], "kokoro_onnx")
+        self.assertEqual(generated["model"], "fixture.onnx")
+        self.assertEqual(generated["audio_ms"], 500)
+        self.assertGreaterEqual(generated["synthesis_ms"], generated["initialization_ms"])
+        self.assertEqual(failed["error_type"], "ValueError")
+        self.assertEqual(failed["failure_reason"], "engine_error")
+        self.assertEqual(summary["status"], "partial")
+        self.assertEqual(summary["input_characters"], len(source))
+        self.assertEqual(summary["synthesized_characters"], len(chunks[0].tts_text))
+        self.assertEqual(summary["unsupported_unicode_characters"], 1)
+        for key in ("generated_chunks", "failed_chunks", "muted_chunks"):
+            self.assertEqual(summary[key], 1)
+        self.assertEqual(summary["chunk_count"], 3)
+        self.assertNotIn("private narration", str(captured.output))
 
     def test_narration_sound_cue_uses_sentence_boundary(self) -> None:
         text = "The hammer falls. Sparks leap from the anvil."
@@ -1087,7 +1147,6 @@ class AudioTests(unittest.TestCase):
                 app_data_dir=root,
                 saves_dir=root / "saves",
                 logs_dir=root / "logs",
-                log_file=root / "logs" / "ai_adventure.log",
             )
             sound_directory = prepare_sound_directory(paths)
             sound_effect_directory = prepare_sound_effect_directory(paths)
@@ -1131,6 +1190,22 @@ class AudioTests(unittest.TestCase):
                 paths.package_tts_dir / "voices-v1.0.bin",
             )
             self.assertTrue(paths.kokoro_model_path.exists())
+
+    def test_fp16_kokoro_model_is_discovered_in_package_assets(self) -> None:
+        with TemporaryDirectory() as temp_dir, patch.dict(os.environ):
+            os.environ.pop("AI_ADVENTURE_KOKORO_MODEL_PATH", None)
+            os.environ.pop("AI_ADVENTURE_KOKORO_PRECISION", None)
+            root = Path(temp_dir)
+            fp16_model = root / "kokoro-v1.0.fp16.onnx"
+            fp16_model.touch()
+            paths = AppPaths(root, root / "saves", root / "logs")
+            with patch.object(AppPaths, "package_tts_dir", root):
+                self.assertEqual(paths.kokoro_model_path, fp16_model)
+                full_model = root / "kokoro-v1.0.onnx"
+                full_model.touch()
+                self.assertEqual(paths.kokoro_model_path, full_model)
+                os.environ["AI_ADVENTURE_KOKORO_PRECISION"] = "fp16"
+                self.assertEqual(paths.kokoro_model_path, fp16_model)
             self.assertTrue(paths.kokoro_voices_path.exists())
 
 

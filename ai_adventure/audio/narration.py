@@ -1,22 +1,24 @@
 from __future__ import annotations
 
-from ai_adventure.audio.tts_settings import DEFAULT_TTS_VOLUME_PERCENT
-
 import logging
 import queue
 import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+from uuid import uuid4
 
 from ai_adventure.audio.ssmd import (
     apply_ssmd_say_as_tags,
     apply_structural_pause_markers,
     normalize_tts_time_text as _normalize_plain_tts_time_text,
 )
+from ai_adventure.audio.tts_request import TTSRequest, TTSSynthesisMetrics
 from ai_adventure.audio.tts_settings import (
+    DEFAULT_TTS_VOLUME_PERCENT,
     normalize_narrator_voice_spec,
     tts_speed_multiplier,
 )
@@ -24,7 +26,7 @@ from ai_adventure.audio.voices import (
     DEFAULT_NARRATOR_VOICE,
     NARRATOR_SAMPLE_TEXT,
 )
-from ai_adventure.text_sanitization import sanitize_english_text
+from ai_adventure.text_sanitization import EnglishTextNormalization, sanitize_english_text
 
 
 LOGGER = logging.getLogger(__name__)
@@ -32,16 +34,6 @@ LOGGER = logging.getLogger(__name__)
 TTS_CHANNEL_INDEX = 1
 MAX_CHUNK_LENGTH = 900
 PLAYBACK_POLL_INTERVAL_MS = 10
-
-
-@dataclass(frozen=True)
-class TTSRequest:
-    """A single text-to-speech synthesis request."""
-
-    text: str
-    voice: str
-    speed: float = 1.0
-    language: str = "en-us"
 
 
 class TTSManagerProtocol(Protocol):
@@ -272,16 +264,29 @@ class NarrationPlayer:
         if not self.enabled or not self.tts_manager.is_available:
             return False
 
+        normalization = EnglishTextNormalization()
         chunks = _merge_compatible_narration_chunks(
             build_narration_chunks(
                 text,
                 sound_effect_cues=sound_effect_cues,
                 speaker_cues=speaker_cues,
                 tts_text_transform=tts_text_transform,
+                normalization=normalization,
             )
         )
 
         if not chunks:
+            if normalization.unsupported_unicode_characters:
+                LOGGER.info("TTS message contained no speakable text.", extra={"tts_metrics": {
+                    "event": "message",
+                    "narration_id": uuid4().hex,
+                    "status": "no_speakable_text",
+                    "input_characters": len(text),
+                    "unsupported_unicode_characters": normalization.unsupported_unicode_characters,
+                    "chunk_count": 0,
+                    "generated_chunks": 0,
+                    "synthesized_characters": 0,
+                }})
             return False
 
         if not self._initialized or self._pygame is None:
@@ -303,6 +308,10 @@ class NarrationPlayer:
         producer = threading.Thread(
             target=self._produce_chunks,
             args=(session_id, chunks, audio_queue, session_voice, _sample_preferences),
+            kwargs={
+                "input_characters": len(text),
+                "unsupported_unicode_characters": normalization.unsupported_unicode_characters,
+            },
             daemon=True,
         )
         consumer = threading.Thread(
@@ -339,11 +348,20 @@ class NarrationPlayer:
         audio_queue: queue.Queue[GeneratedNarrationChunk | None],
         voice: str,
         sample_preferences: tuple[float, float] | None = None,
+        *,
+        input_characters: int | None = None,
+        unsupported_unicode_characters: int = 0,
     ) -> None:
         """Generates audio files while earlier chunks are being played."""
 
+        narration_id = uuid4().hex
+        started = time.perf_counter()
+        generated = failed = muted = synthesized_characters = 0
+        synthesis_ms = audio_ms = 0.0
+        backends = set()
+        completed = False
         try:
-            for chunk in chunks:
+            for chunk_index, chunk in enumerate(chunks, start=1):
                 if not self._is_active_session(session_id):
                     return
 
@@ -358,18 +376,55 @@ class NarrationPlayer:
                         (self.player_volume, self.player_speed) if chunk.is_player
                         else (self.volume, self.speed)
                     )
-                    audio_path = self.tts_manager.synthesize_to_file(
-                        TTSRequest(
+                    audio_path = None
+                    if audible:
+                        metrics = TTSSynthesisMetrics()
+                        request = TTSRequest(
                             text=chunk.tts_text,
-                            voice=normalize_narrator_voice_spec(
-                                chunk.voice_id or voice
-                            ),
+                            voice=normalize_narrator_voice_spec(chunk.voice_id or voice),
                             speed=speed,
+                            metrics=metrics,
                         )
-                    ) if audible else None
+                        chunk_started = time.perf_counter()
+                        audio_path = self.tts_manager.synthesize_to_file(request)
+                        elapsed_ms = (time.perf_counter() - chunk_started) * 1000
 
-                if audio_path is None and audible:
-                    continue
+                if audible:
+                    succeeded = audio_path is not None
+                    generated += int(succeeded)
+                    failed += int(not succeeded)
+                    if succeeded:
+                        synthesized_characters += metrics.prepared_characters or 0
+                    synthesis_ms += elapsed_ms
+                    audio_ms += metrics.audio_ms or 0
+                    if metrics.backend:
+                        backends.add(metrics.backend)
+                    unsupported = metrics.normalization.unsupported_unicode_characters
+                    unsupported_unicode_characters += unsupported
+                    LOGGER.info("TTS chunk synthesis finished.", extra={"tts_metrics": {
+                        "event": "chunk",
+                        "narration_id": narration_id,
+                        "chunk_index": chunk_index,
+                        "chunk_count": len(chunks),
+                        "status": "generated" if succeeded else "failed",
+                        "input_characters": len(chunk.tts_text),
+                        "prepared_characters": metrics.prepared_characters,
+                        "unsupported_unicode_characters": unsupported,
+                        "backend": metrics.backend,
+                        "model": metrics.model,
+                        "language": metrics.language,
+                        "voice": request.voice,
+                        "speed": request.speed,
+                        "synthesis_ms": round(elapsed_ms, 2),
+                        "initialization_ms": metrics.initialization_ms,
+                        "audio_ms": metrics.audio_ms,
+                        "failure_reason": metrics.failure_reason,
+                        "error_type": metrics.error_type,
+                    }})
+                    if not succeeded:
+                        continue
+                else:
+                    muted += 1
 
                 queue_item = GeneratedNarrationChunk(
                     audio_path=audio_path,
@@ -382,7 +437,33 @@ class NarrationPlayer:
                 if not self._put_queue_item(session_id, audio_queue, queue_item):
                     _delete_file(audio_path)
                     return
+            completed = self._is_active_session(session_id)
         finally:
+            status = "completed"
+            if not completed:
+                status = "interrupted" if self._is_active_session(session_id) else "cancelled"
+            elif failed:
+                status = "partial" if generated else "failed"
+            elif not generated:
+                status = "muted"
+            LOGGER.info("TTS message synthesis finished.", extra={"tts_metrics": {
+                "event": "message",
+                "narration_id": narration_id,
+                "status": status,
+                "source": "sample" if sample_preferences is not None else "narration",
+                "input_characters": input_characters,
+                "synthesized_characters": synthesized_characters,
+                "unsupported_unicode_characters": unsupported_unicode_characters,
+                "chunk_count": len(chunks),
+                "generated_chunks": generated,
+                "failed_chunks": failed,
+                "muted_chunks": muted,
+                "unprocessed_chunks": len(chunks) - generated - failed - muted,
+                "backends": sorted(backends),
+                "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+                "synthesis_ms": round(synthesis_ms, 2),
+                "audio_ms": round(audio_ms, 2),
+            }})
             self._put_queue_item(session_id, audio_queue, None)
 
     def _play_chunks(
@@ -499,11 +580,13 @@ def _remove_markdown_escape_backslashes(text: str) -> str:
     return str(text or "").replace("\\", "")
 
 
-def sanitize_narration_display_text(text: str) -> str:
+def sanitize_narration_display_text(
+    text: str, *, normalization: EnglishTextNormalization | None = None,
+) -> str:
     """Returns visible prose that should be revealed while narration plays."""
 
     marker_pattern = r"\[" r"\[[^\]]+\]" r"\]"
-    clean_text = re.sub(marker_pattern, " ", sanitize_english_text(text))
+    clean_text = re.sub(marker_pattern, " ", sanitize_english_text(text, normalization=normalization))
     clean_text = re.sub(r"`([^`]+)`", r"\1", clean_text)
     clean_text = clean_text.replace("*", "")
     clean_text = clean_text.replace("_", "")
@@ -536,10 +619,11 @@ def build_narration_chunks(
     sound_effect_cues: list[dict[str, str]] | None = None,
     speaker_cues: list[dict[str, str]] | None = None,
     tts_text_transform: Callable[[str], str] | None = None,
+    normalization: EnglishTextNormalization | None = None,
 ) -> list[NarrationChunk]:
     """Builds display/TTS chunks with exact effect and speaker boundaries."""
 
-    clean_text = sanitize_narration_display_text(text)
+    clean_text = sanitize_narration_display_text(text, normalization=normalization)
     if not clean_text:
         return []
 

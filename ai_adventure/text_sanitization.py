@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -33,11 +34,19 @@ _HORIZONTAL_WHITESPACE_RE = re.compile(r"[^\S\r\n]+")
 _SPACE_AROUND_NEWLINE_RE = re.compile(r" *\n *")
 
 
+@dataclass
+class EnglishTextNormalization:
+    """Counts unsupported Unicode code points discarded after normalization."""
+
+    unsupported_unicode_characters: int = 0
+
+
 def sanitize_english_text(
     raw_text: Any,
     *,
     strip: bool = True,
     preserve_whitespace: bool = False,
+    normalization: EnglishTextNormalization | None = None,
 ) -> str:
     """Returns readable ASCII English text with foreign scripts removed."""
 
@@ -68,6 +77,8 @@ def sanitize_english_text(
 
         # One separating space prevents a removed foreign-script run from
         # joining the English words on either side into a new word.
+        if normalization is not None and not character.isascii():
+            normalization.unsupported_unicode_characters += 1
         if not replacing_unsupported_run:
             characters.append(" ")
             replacing_unsupported_run = True
