@@ -1,11 +1,39 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
+from PySide6.QtCore import QRunnable, QThreadPool
+
+from ai_adventure.app.features import is_ai_enabled
+from ai_adventure.bundled_images import adventure_image_genre
+from ai_adventure.image_library import find_image_library_matches, has_image_catalog, save_image_library_copy
 from ai_adventure.template_images import normalize_template_images, template_image_bytes
 
 from ai_adventure.ui.common import *  # noqa: F401,F403
 from ai_adventure.ui.workers.gemini import GeminiVisualAssetWorker as _GeminiVisualAssetWorker
+
+
+class _ImageReuseSignals(QObject):
+    completed = Signal(str, object)
+
+
+class _ImageReuseWorker(QRunnable):
+    def __init__(self, token, images_dir, genre, save_key, requests, api_key):
+        super().__init__()
+        self.signals = _ImageReuseSignals()
+        self.token = token
+        self.arguments = (images_dir, genre, save_key, requests)
+        self.api_key = api_key
+
+    def run(self) -> None:
+        matches = {}
+        try:
+            matches = find_image_library_matches(*self.arguments, api_key=self.api_key)
+        except Exception:
+            LOGGER.exception("Could not search the shared image library.")
+        self.signals.completed.emit(self.token, matches)
 
 
 class _VisualAssetCoordinator(QObject):
@@ -29,7 +57,10 @@ class _VisualAssetCoordinator(QObject):
         self.api_key_path = api_key_path.expanduser().resolve()
         self.enabled = bool(enabled)
         self._queue: list[tuple[SaveRepository, VisualAssetRequest, str, int]] = []
-        self._queued_asset_ids: set[str] = set()
+        self._queued_requests: set[tuple[str, str]] = set()
+        self._automatic_reuse: set[tuple[str, str]] = set()
+        self._checking_reuse: tuple[str, str] | None = None
+        self._reuse_workers: dict[str, tuple[_ImageReuseWorker, Callable]] = {}
         self._thread: QThread | None = None
         self._worker: QObject | None = None
         self._active_subject: tuple[str, str, str] | None = None
@@ -141,23 +172,70 @@ class _VisualAssetCoordinator(QObject):
             self.assets_changed.emit()
         return remaining
 
-    def reuse_initial_images(self, repository: SaveRepository, requests: list[VisualAssetRequest]) -> None:
+    def reuse_initial_images(
+        self, repository: SaveRepository, requests: list[VisualAssetRequest], *,
+        on_complete: Callable[[], None] | None = None,
+    ) -> bool:
         """Fill missing previews from compatible assets before source selection."""
-        for request in requests:
-            asset = repository.get_visual_asset(request.subject_type, request.subject_key) or {}
-            if not asset.get("default_image"):
-                self._reuse_image(repository, request)
-
-    def _reuse_image(self, repository: SaveRepository, request: VisualAssetRequest) -> bool:
-        reusable = AssetGenerationService.find_local_reuse(
-            images_dir=self.images_dir, saves_dir=self.images_dir.parent / "saves",
-            repository=repository, request=request,
-        )
-        if reusable is None:
+        genre = adventure_image_genre(repository.get_setting)
+        candidates = [
+            request for request in requests
+            if has_image_catalog(self.images_dir, genre, request)
+            and not (repository.get_visual_asset(request.subject_type, request.subject_key) or {}).get("default_image")
+        ]
+        if not candidates:
             return False
+
+        def apply_matches(matches: dict) -> None:
+            try:
+                if str(repository.db_path) in self._source_selection_repositories:
+                    for request in candidates:
+                        if match := matches.get(request.asset_id):
+                            self._reuse_image(repository, request, match)
+            finally:
+                if on_complete is not None:
+                    on_complete()
+
+        if on_complete is None:
+            apply_matches(find_image_library_matches(
+                self.images_dir, genre, str(repository.db_path.resolve()), candidates,
+            ))
+            return False
+        self._check_library(repository, genre, candidates, apply_matches)
+        return True
+
+    @staticmethod
+    def _request_key(repository: SaveRepository, request: VisualAssetRequest) -> tuple[str, str]:
+        return str(repository.db_path), request.asset_id
+
+    def _check_library(self, repository, genre, requests, callback) -> None:
+        token = uuid4().hex
+        api_key = ""
+        if is_ai_enabled() and _bool_setting(repository.get_setting("images.enabled", True), True):
+            api_key = read_api_key(self.api_key_path)
+        worker = _ImageReuseWorker(
+            token, self.images_dir, genre, str(repository.db_path.resolve()), requests, api_key,
+        )
+        worker.signals.completed.connect(self._library_checked, Qt.ConnectionType.QueuedConnection)
+        self._reuse_workers[token] = worker, callback
+        try:
+            QThreadPool.globalInstance().start(worker)
+        except Exception:
+            self._reuse_workers.pop(token, None)
+            raise
+
+    @Slot(str, object)
+    def _library_checked(self, token: str, matches: dict) -> None:
+        entry = self._reuse_workers.pop(token, None)
+        if entry is not None:
+            entry[1](matches)
+
+    def _reuse_image(self, repository: SaveRepository, request: VisualAssetRequest, reusable: dict) -> bool:
         target_path = AssetGenerationService.target_path(repository, request, self.images_dir)
         temporary_path = None
         try:
+            if target_path.is_file():
+                return False
             target_path.parent.mkdir(parents=True, exist_ok=True)
             with reusable["source_path"].open("rb") as source, NamedTemporaryFile(dir=target_path.parent, delete=False) as output:
                 temporary_path = Path(output.name)
@@ -211,6 +289,7 @@ class _VisualAssetCoordinator(QObject):
             return False, f"Could not use that image: {error}"
         self.asset_status_changed.emit(request.asset_id, "ready", "")
         self.assets_changed.emit()
+        self._automatic_reuse.discard(self._request_key(repository, request))
         return True, ""
 
     def skip_initial_image(
@@ -223,13 +302,14 @@ class _VisualAssetCoordinator(QObject):
             "skipped",
             error_message="Skipped by player during new-game image selection.",
         )
+        self._automatic_reuse.discard(self._request_key(repository, request))
 
     def create_initial_image(
         self, repository: SaveRepository, request: VisualAssetRequest
     ) -> tuple[bool, str]:
         """Queues one initial image only after the player requests generation."""
 
-        if not self.enabled:
+        if not self.enabled or not is_ai_enabled():
             return False, "Image generation is disabled for this build."
         if not _bool_setting(repository.get_setting("images.enabled", True), True):
             return False, "Gemini image generation is disabled for this adventure."
@@ -259,9 +339,11 @@ class _VisualAssetCoordinator(QObject):
         if record.get("status") == "generating":
             return True, ""
         repository.set_visual_asset_status(request.asset_id, "queued")
-        if request.asset_id not in self._queued_asset_ids:
+        key = self._request_key(repository, request)
+        self._automatic_reuse.discard(key)
+        if key not in self._queued_requests:
             self._queue.append((repository, request, model, limit))
-            self._queued_asset_ids.add(request.asset_id)
+            self._queued_requests.add(key)
         self._start_next()
         return True, ""
 
@@ -273,6 +355,8 @@ class _VisualAssetCoordinator(QObject):
     def _initial_batch_has_pending_work(self, repository: SaveRepository) -> bool:
         """Checks queued, active, and still-generatable visual assets for a save."""
 
+        if self._checking_reuse is not None and self._checking_reuse[0] == str(repository.db_path):
+            return True
         if not self.enabled or not _bool_setting(
             repository.get_setting("images.enabled", True),
             True,
@@ -342,7 +426,8 @@ class _VisualAssetCoordinator(QObject):
         images_enabled = _bool_setting(
             repository.get_setting("images.enabled", True), True
         )
-        has_api_key = bool(read_api_key(self.api_key_path))
+        has_api_key = is_ai_enabled() and bool(read_api_key(self.api_key_path))
+        genre = adventure_image_genre(repository.get_setting)
         model = normalize_image_model(
             repository.get_setting("images.model", DEFAULT_IMAGE_MODEL)
         )
@@ -354,7 +439,6 @@ class _VisualAssetCoordinator(QObject):
         )
         requests = AssetGenerationService.requests_for(repository)
         queued_count = 0
-        reused_count = 0
         ready_count = 0
         skipped_record_count = 0
         skipped_key_count = 0
@@ -364,6 +448,19 @@ class _VisualAssetCoordinator(QObject):
                 if asset.get("default_image"):
                     ready_count += 1
                     continue
+            if request.subject_type == "player":
+                # Adding profile traits must not queue a paid replacement for an
+                # existing portrait of the same appearance and art style.
+                appearance = str(repository.get_setting("player.appearance", "") or "").strip()
+                previous_id = replace(request, description=appearance).asset_id
+                if previous_id != request.asset_id:
+                    existing = repository.get_visual_asset_by_id(previous_id)
+                    if (existing and existing.get("status") == "ready"
+                            and (self.images_dir / existing["filename"]).is_file()
+                            and repository.get_visual_asset_by_id(request.asset_id) is None):
+                        repository.link_visual_asset_messages(previous_id, request.message_ids)
+                        ready_count += 1
+                        continue
             if request.subject_type == "npc":
                 existing = repository.get_visual_asset("npc", request.subject_key)
                 requested = repository.get_visual_asset_by_id(request.asset_id)
@@ -427,20 +524,19 @@ class _VisualAssetCoordinator(QObject):
                     record.get("status"),
                 )
                 continue
-            if request.asset_id in self._queued_asset_ids:
+            key = self._request_key(repository, request)
+            if key in self._queued_requests:
                 continue
-            if self._reuse_image(repository, request):
-                reused_count += 1
-                continue
-            if not images_enabled or not has_api_key:
+            if (not images_enabled or not has_api_key) and not has_image_catalog(self.images_dir, genre, request):
                 skipped_key_count += 1
                 continue
             self._queue.append((repository, request, model, limit))
-            self._queued_asset_ids.add(request.asset_id)
+            self._queued_requests.add(key)
+            self._automatic_reuse.add(key)
             queued_count += 1
         LOGGER.info(
             "Visual asset scan summary: save=%s enabled=%s api_key=%s model=%s "
-            "limit=%s generated=%s discovered=%s ready=%s reused=%s queued=%s "
+            "limit=%s generated=%s discovered=%s ready=%s queued=%s "
             "skipped_record=%s skipped_missing_key=%s queue_total=%s.",
             repository.db_path,
             images_enabled,
@@ -450,32 +546,38 @@ class _VisualAssetCoordinator(QObject):
             repository.visual_asset_generation_count(),
             len(requests),
             ready_count,
-            reused_count,
             queued_count,
             skipped_record_count,
             skipped_key_count,
             len(self._queue),
         )
-        if reused_count and not self._is_initial_batch(repository):
-            self.assets_changed.emit()
         self._start_next()
         self._finish_initial_batch_if_ready(repository)
 
     def _start_next(self) -> None:
         """Starts the next affordable queued request."""
 
-        if self._thread is not None:
+        if self._thread is not None or self._checking_reuse is not None:
             return
         while self._queue:
             repository, request, model, limit = self._queue.pop(0)
-            self._queued_asset_ids.discard(request.asset_id)
+            key = self._request_key(repository, request)
             record = repository.get_visual_asset_by_id(request.asset_id)
             if record is None or record.get("status") != "queued":
+                self._queued_requests.discard(key)
+                self._automatic_reuse.discard(key)
                 continue
+            if key in self._automatic_reuse:
+                genre = adventure_image_genre(repository.get_setting)
+                if has_image_catalog(self.images_dir, genre, request):
+                    self._start_automatic_reuse(repository, request, model, limit, genre)
+                    return
+            self._queued_requests.discard(key)
+            self._automatic_reuse.discard(key)
             if not _bool_setting(
                 repository.get_setting("images.enabled", True),
                 True,
-            ):
+            ) or not is_ai_enabled() or not read_api_key(self.api_key_path):
                 continue
             if repository.visual_asset_generation_count() >= limit:
                 LOGGER.info(
@@ -524,6 +626,40 @@ class _VisualAssetCoordinator(QObject):
             thread.start()
             return
 
+    def _start_automatic_reuse(self, repository, request, model, limit, genre) -> None:
+        key = self._request_key(repository, request)
+        self._checking_reuse = key
+        self._active_subject = (key[0], request.subject_type, request.subject_key)
+
+        def complete(matches: dict) -> None:
+            will_generate = False
+            try:
+                still_automatic = key in self._automatic_reuse
+                record = repository.get_visual_asset_by_id(request.asset_id)
+                if record is None or record.get("status") != "queued":
+                    return
+                match = matches.get(request.asset_id) if still_automatic else None
+                if match and self._reuse_image(repository, request, match):
+                    if not self._is_initial_batch(repository):
+                        self.assets_changed.emit()
+                    return
+                self._queue.insert(0, (repository, request, model, limit))
+                will_generate = True
+            finally:
+                self._automatic_reuse.discard(key)
+                if not will_generate:
+                    self._queued_requests.discard(key)
+                self._checking_reuse = None
+                self._active_subject = None
+                self._start_next()
+                self._finish_initial_batch_if_ready(repository)
+
+        try:
+            self._check_library(repository, genre, [request], complete)
+        except Exception:
+            LOGGER.exception("Could not start the shared image check.")
+            complete({})
+
     def _handle_completed(
         self,
         repository: SaveRepository,
@@ -533,11 +669,11 @@ class _VisualAssetCoordinator(QObject):
     ) -> None:
         """Normalizes and records one completed generated image."""
 
+        target_path = AssetGenerationService.target_path(repository, request, self.images_dir)
         try:
             width, height = save_scaled_png(
                 image_bytes,
-                self.images_dir
-                / save_relative_image_filename(repository, request),
+                target_path,
                 max_pixels=request.maximum_pixels,
                 remove_icon_background=request.uses_transparent_background,
             )
@@ -545,6 +681,15 @@ class _VisualAssetCoordinator(QObject):
             LOGGER.warning("Failed to save generated image %s: %s", request.filename, error)
             self._handle_failed(repository, request, str(error))
             return
+        try:
+            save_image_library_copy(
+                self.images_dir, target_path, request,
+                genre=adventure_image_genre(repository.get_setting),
+                save_key=str(repository.db_path.resolve()),
+            )
+        except (OSError, ValueError) as error:
+            LOGGER.warning("Could not publish generated image %s in the shared library: %s",
+                           request.filename, error)
         repository.set_visual_asset_status(
             request.asset_id,
             "ready",

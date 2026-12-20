@@ -52,15 +52,23 @@ class InventoryBatchMoveTests(unittest.TestCase):
             self.repository.move_inventory_items(ids, small)
         self.assertTrue(all(self.item(name)['storage_location'] == 'Workshop' for name in ('Cloth', 'Needles')))
 
-    def test_capacity_providing_pack_can_be_picked_up_with_heavy_cargo_without_intermediate_failure(self):
+    def test_loose_pack_does_not_raise_the_carry_limit_for_a_batch_pickup(self):
         self.repository.modify_inventory_item(target_name='Cloth', metadata={'weight_lb': 6})
         cloth, pack = self.ids('Cloth', 'Pack')
-        with patch.object(self.repository, 'player_carrying_capacity_lb', return_value=5):
-            self.assertNotIn('actively_carried', [value for _, value in self.repository.inventory_move_destinations(cloth)])
+        before = self.repository.list_inventory_items()
+        with patch.object(self.repository, 'player_carrying_capacity_lb', return_value=12):
+            self.assertIn('actively_carried', [value for _, value in self.repository.inventory_move_destinations(cloth)])
+            self.assertNotIn('actively_carried', [value for _, value in self.repository.inventory_batch_move_destinations([cloth, pack])])
+            with self.assertRaisesRegex(ValueError, 'Player carrying capacity exceeded'):
+                self.repository.move_inventory_items([cloth, pack], 'actively_carried')
+            self.assertEqual(self.repository.list_inventory_items(), before)
+
+        with patch.object(self.repository, 'player_carrying_capacity_lb', return_value=14):
             self.assertIn('actively_carried', [value for _, value in self.repository.inventory_batch_move_destinations([cloth, pack])])
             self.repository.move_inventory_items([cloth, pack], 'actively_carried')
-            self.assertEqual(self.repository.inventory_load()['weight_lb'], 14)
-            self.assertEqual(self.repository.inventory_load()['capacity_lb'], 25)
+            load = self.repository.inventory_load()
+            self.assertEqual((load['weight_lb'], load['capacity_lb']), (14, 14))
+            self.assertEqual(load['cargo'][pack]['capacity_lb'], 20)
 
     def test_selected_contents_stay_inside_selected_container(self):
         cloth, pack = self.ids('Cloth', 'Pack')

@@ -4,7 +4,11 @@ from ai_adventure.stats import ATTRIBUTES, RULES_VERSION, rank_stats, starting_a
 from ai_adventure.survival import normalize_survival_setup
 
 from ai_adventure.ui.widgets.inputs import FeatureToggleCheckBox, configure_wrapped_text
-from ai_adventure.audio.tts_settings import DEFAULT_TTS_VOLUME_PERCENT, active_player_voice_spec_from_audio
+from ai_adventure.app.features import is_ai_enabled
+from ai_adventure.audio.tts_settings import (
+    DEFAULT_TTS_VOLUME_PERCENT, GEMINI_FEMALE_PRESETS, GEMINI_TTS_MODELS, LOCAL_TTS_ENGINE,
+    active_player_voice_spec_from_audio, gemini_voice_for_local_spec,
+)
 from ai_adventure.audio.voices import PLAYER_SAMPLE_TEXT
 from ai_adventure.calendar_system import DEFAULT_CALENDAR_SETTINGS, normalize_calendar_settings
 from ai_adventure.inventory_storage import inventory_item_base_name
@@ -468,6 +472,23 @@ class TTSSettingsWidget(QWidget):
         self.current_voice_blend = normalize_voice_blend({})
         self.current_player_voice_blend = normalize_voice_blend({})
 
+        self.tts_engine_combo = _NoWheelComboBox()
+        self.tts_engine_combo.addItem("Kokoro / ONNX (local)", LOCAL_TTS_ENGINE)
+        gemini_enabled = is_ai_enabled()
+        for model, label in GEMINI_TTS_MODELS.items():
+            self.tts_engine_combo.addItem(label, model)
+            self.tts_engine_combo.model().item(self.tts_engine_combo.count() - 1).setEnabled(gemini_enabled)
+        self.tts_engine_combo.setToolTip(
+            "Gemini sends narration text to Google using your saved API key. Model usage charges may apply."
+            if gemini_enabled else "Gemini narration is disabled by the app configuration."
+        )
+        self.tts_engine_details = QLabel(
+            "Gemini narration requires your saved API key. A custom blend uses its dominant voice."
+            if gemini_enabled else "Gemini narration is disabled by the app configuration."
+        )
+        self.tts_engine_details.setWordWrap(True)
+        self.tts_engine_combo.currentIndexChanged.connect(self._sync_engine_controls)
+
         self.narrator_enabled_checkbox = FeatureToggleCheckBox('Narrator')
         self.narrator_enabled_checkbox.toggled.connect(
             lambda checked: self._sync_control_states(checked)
@@ -577,6 +598,10 @@ class TTSSettingsWidget(QWidget):
         player_form.addRow("", self.player_voice_button_row)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        engine_form = QFormLayout()
+        engine_form.addRow("Narration Engine:", self.tts_engine_combo)
+        engine_form.addRow("", self.tts_engine_details)
+        layout.addLayout(engine_form)
         layout.addWidget(self.narrator_section)
         layout.addWidget(self.player_section)
         layout.addStretch(1)
@@ -590,6 +615,8 @@ class TTSSettingsWidget(QWidget):
 
         try:
             self.custom_voices = normalize_custom_voices(audio["tts_custom_voices"])
+            self._loaded_tts_engine = audio["tts_engine"]
+            _set_combo_to_data(self.tts_engine_combo, self._loaded_tts_engine)
             self.current_voice_blend = normalize_voice_blend(audio["tts_voice_blend"])
             self.current_player_voice_blend = normalize_voice_blend(audio["player_tts_voice_blend"])
             self.player_enabled_checkbox.setChecked(audio["player_enabled"])
@@ -608,6 +635,7 @@ class TTSSettingsWidget(QWidget):
             self._loading_tts_settings = False
 
         self._sync_custom_voice_summary()
+        self._sync_engine_controls()
         self._sync_control_states(self.narrator_enabled_checkbox.isChecked())
 
     def build_audio_settings(self) -> dict[str, Any]:
@@ -616,6 +644,7 @@ class TTSSettingsWidget(QWidget):
         return normalize_tts_audio_fields(
             {
                 "narrator_enabled": self.narrator_enabled_checkbox.isChecked(),
+                "tts_engine": self.tts_engine_combo.currentData(),
                 "tts_volume": self.tts_volume_slider.value(),
                 "tts_voice": self._preset_voice_value(),
                 "tts_speed": self.tts_speed_slider.value(),
@@ -661,10 +690,12 @@ class TTSSettingsWidget(QWidget):
         if player:
             for key in ("tts_volume", "tts_speed", "tts_voice_mode", "tts_voice_blend"):
                 editor_audio[key] = base_audio[f"player_{key}"]
-        sample_callback = self.on_sample_voice
-        if player and self.on_sample_voice is not None:
+        sample_callback = None
+        if self.on_sample_voice is not None:
             sample_callback = lambda voice, volume, speed: _invoke_sample_voice_callback(
-                self.on_sample_voice, voice, volume, speed, text=PLAYER_SAMPLE_TEXT
+                self.on_sample_voice, voice, volume, speed,
+                text=PLAYER_SAMPLE_TEXT if player else None,
+                tts_engine=self._preview_tts_engine(),
             )
         dialog = CustomVoiceDialog(
             self,
@@ -729,6 +760,7 @@ class TTSSettingsWidget(QWidget):
             self.active_voice_spec(),
             self.tts_volume_slider.value(),
             self.tts_speed_slider.value(),
+            tts_engine=self._preview_tts_engine(),
         )
 
     def _sample_player_voice(self) -> None:
@@ -746,8 +778,44 @@ class TTSSettingsWidget(QWidget):
         )
         _invoke_sample_voice_callback(
             self.on_sample_voice, cues[0]["voice_id"], self.player_tts_volume_slider.value(),
-            self.player_tts_speed_slider.value(), text=text,
+            self.player_tts_speed_slider.value(), text=text, tts_engine=self._preview_tts_engine(),
         )
+
+    def _preview_tts_engine(self) -> str | None:
+        selected = self.tts_engine_combo.currentData()
+        if selected != LOCAL_TTS_ENGINE or self._loaded_tts_engine != LOCAL_TTS_ENGINE:
+            return selected
+        return None
+
+    def _sync_engine_controls(self) -> None:
+        cloud = self.tts_engine_combo.currentData() in GEMINI_TTS_MODELS
+        self.tts_engine_details.setVisible(cloud)
+        presets = sorted(
+            ((gemini_voice_for_local_spec(voice_id), voice_id) for voice_id in self.voice_options.values()),
+            key=lambda entry: entry[0].casefold(),
+        ) if cloud else ()
+        for combo in (self.preset_voice_combo, self.player_voice_combo):
+            selected = combo.currentData()
+            was_blocked = combo.blockSignals(True)
+            try:
+                combo.clear()
+                if combo is self.player_voice_combo:
+                    combo.addItem("A.I. chooses (pronoun-aware)", "ai")
+                if cloud:
+                    for heading, female in (("Female", True), ("Male", False)):
+                        group = [(name, voice_id) for name, voice_id in presets
+                                 if (name in GEMINI_FEMALE_PRESETS) == female]
+                        if group:
+                            combo.addItem(heading)
+                            combo.model().item(combo.count() - 1).setEnabled(False)
+                            for name, voice_id in group:
+                                combo.addItem(name, voice_id)
+                else:
+                    for label, voice_id in self.voice_options.items():
+                        combo.addItem(label, voice_id)
+                _set_combo_to_data(combo, selected)
+            finally:
+                combo.blockSignals(was_blocked)
 
     def _sync_control_states(self, checked: bool) -> None:
         """Enables controls based on narrator and voice-source state."""
@@ -1649,7 +1717,7 @@ class MainMenuSettingsDialog(QDialog):
         voice: str | None = None,
         volume: int | None = None,
         speed: int | None = None,
-        *, text: str | None = None,
+        *, text: str | None = None, tts_engine: str | None = None,
     ) -> bool:
         """Plays the selected voice sample."""
 
@@ -1667,6 +1735,7 @@ class MainMenuSettingsDialog(QDialog):
             self._tts_volume_value() if volume is None else int(volume),
             DEFAULT_TTS_SPEED_PERCENT if speed is None else int(speed),
             text=text,
+            tts_engine=tts_engine,
         )
 
     def _tts_settings_value(self) -> dict[str, Any]:

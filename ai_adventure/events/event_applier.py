@@ -1974,6 +1974,8 @@ class EventApplier:
             "appearance",
         )
         gender_identity = _first_text(payload, "gender_identity", "gender")
+        height = _first_text(payload, "height")
+        weight = _first_text(payload, "weight")
         age = _first_text(payload, "age")
         species = _first_text(payload, "species", "race")
         player_facing_information = _first_text(
@@ -1997,7 +1999,7 @@ class EventApplier:
             established = {
                 "name": name, "display_name": display_name, "role": role,
                 "public_description": public_description, "gender_identity": gender_identity,
-                "age": age, "species": species,
+                "height": height, "weight": weight, "age": age, "species": species,
             }
             reason = _first_text(payload, "profile_change_reason")
             for key, proposed in established.items():
@@ -2006,9 +2008,9 @@ class EventApplier:
                     if proposed and proposed != previous:
                         preserved_fields.append(key)
                     established[key] = previous
-            name, display_name, role, public_description, gender_identity, age, species = (
+            name, display_name, role, public_description, gender_identity, height, weight, age, species = (
                 established[key] for key in ("name", "display_name", "role", "public_description",
-                                             "gender_identity", "age", "species")
+                                             "gender_identity", "height", "weight", "age", "species")
             )
         knowledge_scope = _npc_knowledge_scope(
             payload,
@@ -2032,6 +2034,8 @@ class EventApplier:
             public_description=public_description,
             player_facing_information=player_facing_information,
             gender_identity=gender_identity,
+            height=height,
+            weight=weight,
             age=age,
             species=species,
             knowledge_scope=knowledge_scope,

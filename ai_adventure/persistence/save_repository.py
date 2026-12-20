@@ -328,6 +328,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         self.set_setting("player_name", character["name"])
         self.set_setting("player.name_pronunciation", character["name_pronunciation"])
         self.set_setting("player.pronouns", character["pronouns"])
+        self.set_setting("player.gender_identity", character["gender_identity"])
         self.set_setting("player.species", character["species"])
         self.set_setting("player.age", character["age"])
         self.set_player_measurements(character)
@@ -2927,6 +2928,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         public_description: str = "",
         player_facing_information: str = "",
         gender_identity: str = "",
+        height: str = "",
+        weight: str = "",
         age: str = "",
         species: str = "",
         knowledge_scope: list[str] | None = None,
@@ -2945,6 +2948,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
             public_description: Observable public description.
             player_facing_information: Player-safe information for the NPCs tab.
             gender_identity: Player-visible gender identity, when established.
+            height: Player-visible height, with units if numeric.
+            weight: Player-visible weight, with units if numeric.
             age: Player-visible age or age description, when established.
             species: Player-visible species, when established.
             knowledge_scope: Plain-language topics this NPC can plausibly know.
@@ -3038,6 +3043,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     public_description,
                     player_facing_information,
                     gender_identity,
+                    height,
+                    weight,
                     age,
                     species,
                     knowledge_scope_json,
@@ -3046,7 +3053,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     created_at,
                     updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     display_name = CASE
@@ -3073,6 +3080,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                         WHEN excluded.gender_identity != '' THEN excluded.gender_identity
                         ELSE npcs.gender_identity
                     END,
+                    height = COALESCE(NULLIF(excluded.height, ''), npcs.height),
+                    weight = COALESCE(NULLIF(excluded.weight, ''), npcs.weight),
                     age = CASE
                         WHEN excluded.age != '' THEN excluded.age
                         ELSE npcs.age
@@ -3098,6 +3107,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     clean_public_description,
                     clean_player_facing_information,
                     clean_gender_identity,
+                    height.strip(),
+                    weight.strip(),
                     clean_age,
                     clean_species,
                     _encode_string_list(merged_knowledge_scope),
@@ -3277,23 +3288,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         with self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT
-                    id,
-                    name,
-                    display_name,
-                    role,
-                    location,
-                    public_description,
-                    player_facing_information,
-                    gender_identity,
-                    age,
-                    species,
-                    knowledge_scope_json,
-                    known_facts_json,
-                    disposition,
-                    created_at,
-                    updated_at
-                FROM npcs
+                SELECT * FROM npcs
                 WHERE id = ?
                 """,
                 (clean_npc_id,),
@@ -3517,23 +3512,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         with self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT
-                    id,
-                    name,
-                    display_name,
-                    role,
-                    location,
-                    public_description,
-                    player_facing_information,
-                    gender_identity,
-                    age,
-                    species,
-                    knowledge_scope_json,
-                    known_facts_json,
-                    disposition,
-                    created_at,
-                    updated_at
-                FROM npcs
+                SELECT * FROM npcs
                 WHERE name = ? OR display_name = ?
                 ORDER BY updated_at DESC
                 LIMIT 1
@@ -3560,23 +3539,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT
-                    id,
-                    name,
-                    display_name,
-                    role,
-                    location,
-                    public_description,
-                    player_facing_information,
-                    gender_identity,
-                    age,
-                    species,
-                    knowledge_scope_json,
-                    known_facts_json,
-                    disposition,
-                    created_at,
-                    updated_at
-                FROM npcs
+                SELECT * FROM npcs
                 ORDER BY updated_at DESC, name COLLATE NOCASE
                 LIMIT ?
                 """,
@@ -3617,6 +3580,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     ),
                     "description": description,
                     "gender_identity": npc.get("gender_identity", ""),
+                    "height": npc.get("height", ""),
+                    "weight": npc.get("weight", ""),
                     "age": npc.get("age", ""),
                     "species": npc.get("species", ""),
                     "location": npc["location"],
@@ -6420,6 +6385,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     public_description TEXT NOT NULL DEFAULT '',
                     player_facing_information TEXT NOT NULL DEFAULT '',
                     gender_identity TEXT NOT NULL DEFAULT '',
+                    height TEXT NOT NULL DEFAULT '',
+                    weight TEXT NOT NULL DEFAULT '',
                     age TEXT NOT NULL DEFAULT '',
                     species TEXT NOT NULL DEFAULT '',
                     knowledge_scope_json TEXT NOT NULL DEFAULT '[]',
@@ -6764,6 +6731,8 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 "gender_identity",
                 "TEXT NOT NULL DEFAULT ''",
             )
+            for field in ("height", "weight"):
+                _ensure_column(connection, "npcs", field, "TEXT NOT NULL DEFAULT ''")
             _ensure_column(
                 connection,
                 "npcs",
@@ -7183,7 +7152,7 @@ def _merge_npc_profiles(
     primary, secondary = _preferred_npc_profile(first, second)
     merged = dict(primary)
 
-    for key in ["name", "display_name", "role", "location", "disposition"]:
+    for key in ["name", "display_name", "role", "location", "disposition", "gender_identity", "height", "weight"]:
         if not str(merged.get(key, "")).strip() and str(secondary.get(key, "")).strip():
             merged[key] = secondary[key]
 
@@ -7565,6 +7534,8 @@ def _npc_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "public_description": row["public_description"],
         "player_facing_information": row["player_facing_information"],
         "gender_identity": row["gender_identity"],
+        "height": row["height"] if "height" in row.keys() else "",
+        "weight": row["weight"] if "weight" in row.keys() else "",
         "age": row["age"],
         "species": row["species"],
         "knowledge_scope": _decode_string_list(

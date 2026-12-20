@@ -1361,28 +1361,47 @@ class MainWindow(QMainWindow):
         # has an explicit player-selected source. This prevents a new game
         # from starting paid image requests before the player chooses them.
         dialog = self._new_game_progress_dialog
-        if isinstance(dialog, _NewGameGenerationProgressDialog):
-            dialog.finish()
+        coordinator = self.game_shell.visual_asset_coordinator
         try:
-            requests = self.game_shell.visual_asset_coordinator.prepare_initial_batch(
-                repository
-            )
+            requests = coordinator.prepare_initial_batch(repository)
             setup = repository.get_setting("new_game.setup", {})
-            requests = self.game_shell.visual_asset_coordinator.restore_initial_template_images(
+            requests = coordinator.restore_initial_template_images(
                 repository, requests, setup.get("template_images", []),
             )
-            self.game_shell.visual_asset_coordinator.reuse_initial_images(repository, requests)
         except Exception:
             LOGGER.exception("Initial visual asset source selection could not start.")
-            self.game_shell.visual_asset_coordinator.finish_initial_batch(repository)
+            coordinator.finish_initial_batch(repository)
             self._finish_initial_visual_generation(repository)
             return
 
+        try:
+            checking = requests and coordinator.reuse_initial_images(
+                repository, requests,
+                on_complete=lambda: self._open_initial_image_choices(repository, requests),
+            )
+        except Exception:
+            LOGGER.exception("Could not start initial image reuse. Showing image source choices.")
+            checking = False
+        if checking:
+            if isinstance(dialog, _NewGameGenerationProgressDialog):
+                dialog.stage_label.setText("Checking the shared image library...")
+            return
+        self._open_initial_image_choices(repository, requests)
+
+    def _open_initial_image_choices(
+        self, repository: SaveRepository, requests: list[VisualAssetRequest],
+    ) -> None:
+        coordinator = self.game_shell.visual_asset_coordinator
+        if not self._repository_matches_active(repository):
+            coordinator.finish_initial_batch(repository)
+            return
         if not requests:
-            self.game_shell.visual_asset_coordinator.finish_initial_batch(repository)
+            coordinator.finish_initial_batch(repository)
             self._finish_initial_visual_generation(repository)
             return
-
+        dialog = self._new_game_progress_dialog
+        if isinstance(dialog, _NewGameGenerationProgressDialog):
+            dialog.finish()
         self._show_new_game_image_source_dialog(repository, requests)
 
     def _upload_new_game_image(self, repository, request, source_path):
@@ -1860,9 +1879,9 @@ class MainWindow(QMainWindow):
         voice: str,
         volume: int,
         speed: int = DEFAULT_TTS_SPEED_PERCENT,
-        *, text: str | None = None,
+        *, text: str | None = None, tts_engine: str | None = None,
     ) -> bool:
-        """Plays a local narrator voice sample."""
+        """Plays a narrator voice sample."""
 
         if self.narration_player is None or not hasattr(self.narration_player, "play_sample"):
             return False
@@ -1873,6 +1892,7 @@ class MainWindow(QMainWindow):
                 volume=volume,
                 speed=speed,
                 text=text,
+                **({"tts_engine": tts_engine} if tts_engine is not None else {}),
             )
         )
 

@@ -11,8 +11,9 @@ from PySide6.QtWidgets import QApplication, QFormLayout
 
 from ai_adventure.app.user_settings import normalize_app_settings
 from ai_adventure.audio.tts_settings import normalize_tts_audio_fields, normalize_voice_blend
+from ai_adventure.application.new_game_service import NewGameService
 from ai_adventure.ui.dialogues import MainMenuSettingsDialog, NewGameTemplateManagerDialog
-from ai_adventure.ui.dialogues import TTSSettingsWidget
+from ai_adventure.ui.dialogues import TTSSettingsDialog, TTSSettingsWidget
 from ai_adventure.ui.screens.settings import SettingsScreen
 from ai_adventure.ui.widgets.inputs import FeatureToggleCheckBox
 from ai_adventure.ui.wizards.new_game import NewGameWizard
@@ -109,6 +110,50 @@ class FeatureToggleSettingsTests(QtTestCase):
         window = type("Window", (), {"narration_player": Mock()})()
         MainWindow._play_narrator_sample(window, "af_heart", 70, 120, text="Player sample")
         window.narration_player.play_sample.assert_called_once_with(voice="af_heart", volume=70, speed=120, text="Player sample")
+
+    def test_narration_engine_flows_from_wizard_to_live_save_settings(self):
+        from unittest.mock import Mock, patch
+        from PySide6.QtWidgets import QDialog
+        from ai_adventure.audio.narration import NarrationPlayer
+
+        lite = "gemini-3.8-flash-lite-tts"
+        flash = "gemini-3.8-flash-tts"
+        callback = Mock(return_value=True)
+        runtime = NarrationPlayer.__new__(NarrationPlayer)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wizard = NewGameWizard(
+                on_sample_voice=callback, api_key_path=root / "key", terms_acceptance_path=root / "terms",
+            )
+            self.addCleanup(wizard.close)
+            widget = wizard.tts_settings_widget
+            combo = widget.tts_engine_combo
+            self.assertEqual([combo.itemData(i) for i in range(combo.count())], ["kokoro_onnx", lite, flash])
+            self.assertEqual(combo.currentData(), "kokoro_onnx")
+            combo.setCurrentIndex(combo.findData(lite))
+            widget.sample_voice_button.click()
+            self.assertEqual(callback.call_args.kwargs["tts_engine"], lite)
+
+            setup = wizard.build_setup()
+            self.assertEqual(setup["audio"]["tts_engine"], lite)
+            repository = NewGameService.create_repository(root / "saves", {**setup, "title": "Narration engine"})
+            self.assertEqual(repository.get_setting("audio.tts_engine"), lite)
+            screen = SettingsScreen(
+                on_audio_settings_changed=lambda: runtime.set_speaker_preferences(screen._current_tts_settings(repository)),
+            )
+            self.addCleanup(screen.close)
+            screen.set_repository(repository)
+            dialog = TTSSettingsDialog(audio_settings=screen._current_tts_settings(repository))
+            self.addCleanup(dialog.close)
+            combo = dialog.tts_settings_widget.tts_engine_combo
+            self.assertEqual(combo.currentData(), lite)
+            combo.setCurrentIndex(combo.findData(flash))
+            with patch.object(dialog, "exec", return_value=QDialog.DialogCode.Accepted), patch(
+                "ai_adventure.ui.screens.settings.TTSSettingsDialog", return_value=dialog,
+            ):
+                screen._open_tts_settings_dialog()
+            self.assertEqual(repository.get_setting("audio.tts_engine"), flash)
+            self.assertEqual(runtime.tts_engine, flash)
 
     def test_audio_children_collapse_and_restore_across_forms(self):
         disabled_audio = {"music_enabled": False, "sound_effects_enabled": False, "background_ambience_enabled": False}

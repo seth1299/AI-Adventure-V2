@@ -10,7 +10,7 @@ from PIL.Image import DecompressionBombError
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -61,10 +61,12 @@ class SavedCharactersDialog(QDialog):
         self.list_widget = QListWidget()
         self.list_widget.setAccessibleName("Saved Characters")
         self.empty_label = QLabel("No saved characters yet.")
+        self.show_hidden_checkbox = QCheckBox("Show hidden characters", self)
         self.create_button = QPushButton("New Character…", self)
         self.edit_button = QPushButton("Edit…", self)
         self.duplicate_button = QPushButton("Duplicate", self) if not choose else None
         self.delete_button = QPushButton("Delete…", self)
+        self.hide_button = QPushButton("Unhide", self)
         self.use_button = QPushButton("Use Character", self)
         close = QPushButton("Close", self)
         self.use_button.setVisible(choose)
@@ -73,6 +75,8 @@ class SavedCharactersDialog(QDialog):
         if self.duplicate_button is not None:
             self.duplicate_button.clicked.connect(self._duplicate)
         self.delete_button.clicked.connect(self._delete)
+        self.hide_button.clicked.connect(self._toggle_hidden)
+        self.show_hidden_checkbox.toggled.connect(self._show_hidden_changed)
         self.use_button.clicked.connect(self._choose)
         close.clicked.connect(self.reject)
         self.list_widget.currentRowChanged.connect(self._sync_buttons)
@@ -83,6 +87,7 @@ class SavedCharactersDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(self.empty_label)
         layout.addWidget(self.list_widget)
+        layout.addWidget(self.show_hidden_checkbox)
         controls = QHBoxLayout()
         layout.addLayout(controls)
 
@@ -91,7 +96,7 @@ class SavedCharactersDialog(QDialog):
         buttons = [self.create_button, self.edit_button]
         if self.duplicate_button is not None:
             buttons.append(self.duplicate_button)
-        buttons.append(self.delete_button)
+        buttons.extend((self.hide_button, self.delete_button))
         actions = [self.use_button, close] if choose else [close]
         for button in buttons + actions:
             # The wizard stylesheet's minimum width can be smaller than the label.
@@ -114,14 +119,18 @@ class SavedCharactersDialog(QDialog):
         self._reload()
 
     def _reload(self, selected_id: str | None = None) -> None:
-        self.characters = self.library.list()
+        show_hidden = self.show_hidden_checkbox.isChecked()
+        self.characters = self.library.list(include_hidden=show_hidden)
         self.list_widget.clear()
         selected_row = 0
         for index, character in enumerate(self.characters):
             detail = "Bundled" if character.bundled else f"{character.modified_at:%Y-%m-%d %I:%M %p}"
+            if show_hidden and self.library.is_hidden(character.id):
+                detail += "  ·  Hidden"
             self.list_widget.addItem(f"{character.display_name}  ·  {detail}")
             if character.id == selected_id:
                 selected_row = index
+        self.empty_label.setText("No saved characters yet." if show_hidden else "No visible saved characters.")
         self.empty_label.setVisible(not self.characters)
         self.list_widget.setCurrentRow(selected_row if self.characters else -1)
         self._sync_buttons()
@@ -135,9 +144,26 @@ class SavedCharactersDialog(QDialog):
         editable = character is not None and not character.bundled
         self.edit_button.setEnabled(editable)
         self.delete_button.setEnabled(editable)
+        self.hide_button.setEnabled(character is not None)
+        self.hide_button.setText("Unhide" if character and self.library.is_hidden(character.id) else "Hide")
         self.use_button.setEnabled(character is not None)
         if self.duplicate_button is not None:
             self.duplicate_button.setEnabled(character is not None)
+
+    def _show_hidden_changed(self, _checked: bool) -> None:
+        character = self._current()
+        self._reload(character.id if character else None)
+
+    def _toggle_hidden(self) -> None:
+        character = self._current()
+        if character is None:
+            return
+        try:
+            self.library.set_hidden(character.id, not self.library.is_hidden(character.id))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Could Not Change Character Visibility", str(error))
+            return
+        self._reload(character.id)
 
     def _choose(self, *_args) -> None:
         if character := self._current():
@@ -155,6 +181,8 @@ class SavedCharactersDialog(QDialog):
         library_name.setObjectName("library_name")
         library_name.setPlaceholderText("Uses the character name if left blank")
         species = QLineEdit(profile.get("species", ""))
+        gender = QLineEdit(profile.get("gender_identity", ""))
+        gender.setPlaceholderText("Optional")
         age = CharacterAgeInput()
         age.setValue(normalize_character_age(profile.get("age")) or 0)
         measurements = CharacterMeasurements()
@@ -181,6 +209,7 @@ class SavedCharactersDialog(QDialog):
             if field == "pronouns":
                 form.addRow(label, pronouns_combo)
                 form.addRow("Custom pronouns", custom_pronouns)
+                form.addRow("Gender", gender)
                 form.addRow("Species", species)
                 form.addRow("Age", age)
                 measurements.add_rows(form)
@@ -244,7 +273,7 @@ class SavedCharactersDialog(QDialog):
         show_portrait()
         if character is not None and character.bundled:
             editor.setWindowTitle("Bundled Character")
-            for widget in (*fields.values(), library_name, species, age, custom_pronouns, pronouns_combo, upload):
+            for widget in (*fields.values(), library_name, species, gender, age, custom_pronouns, pronouns_combo, upload):
                 widget.setEnabled(False)
             buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
             buttons.rejected.connect(editor.reject)
@@ -268,6 +297,7 @@ class SavedCharactersDialog(QDialog):
             if pronouns_combo.currentIndex() == custom_index:
                 selected_pronouns = custom_pronouns.text()
             updated["pronouns"] = normalize_character_pronouns(selected_pronouns)
+            updated["gender_identity"] = gender.text().strip()
             updated["species"] = species.text()
             updated["age"] = age.age()
             updated.update(measurements.profile())
@@ -290,7 +320,7 @@ class SavedCharactersDialog(QDialog):
         if character is None:
             return
         try:
-            existing = {entry.display_name.casefold() for entry in self.library.list()}
+            existing = {entry.display_name.casefold() for entry in self.library.list(include_hidden=True)}
             base_name = f"{character.display_name} Copy"
             name = base_name
             suffix = 2

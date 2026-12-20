@@ -6,6 +6,47 @@ from typing import Any
 from ai_adventure.audio.voices import DEFAULT_NARRATOR_VOICE, KOKORO_VOICES, normalize_narrator_voice
 
 
+LOCAL_TTS_ENGINE = "kokoro_onnx"
+GEMINI_TTS_MODELS = {
+    "gemini-3.8-flash-lite-tts": "Gemini 3.8 Flash-Lite TTS",
+    "gemini-3.8-flash-tts": "Gemini 3.8 Flash TTS",
+}
+
+# Keep saved speaker assignments valid across engines. These are separate
+# voices, with a stable counterpart for each of the local presets.
+_GEMINI_VOICE_BY_LOCAL_ID = {
+    "af_heart": "Sulafat", "af_alloy": "Zephyr", "af_aoede": "Aoede",
+    "af_bella": "Leda", "af_jessica": "Pulcherrima", "af_kore": "Kore",
+    "af_nicole": "Vindemiatrix", "af_nova": "Autonoe", "af_river": "Callirrhoe",
+    "af_sarah": "Despina", "af_sky": "Achernar", "am_adam": "Algieba",
+    "am_echo": "Iapetus", "am_eric": "Alnilam", "am_fenrir": "Fenrir",
+    "am_liam": "Erinome", "am_michael": "Charon", "am_onyx": "Orus",
+    "am_puck": "Puck", "am_santa": "Zubenelgenubi", "bf_alice": "Achird",
+    "bf_emma": "Laomedeia", "bf_isabella": "Gacrux", "bf_lily": "Sadachbia",
+    "bm_daniel": "Rasalgethi", "bm_fable": "Enceladus", "bm_george": "Algenib",
+    "bm_lewis": "Schedar",
+}
+
+# Gender labels for Gemini presets, independent of the corresponding Kokoro ID.
+GEMINI_FEMALE_PRESETS = frozenset({
+    "Achernar", "Aoede", "Autonoe", "Callirrhoe", "Despina", "Erinome",
+    "Gacrux", "Kore", "Laomedeia", "Leda", "Pulcherrima", "Sulafat",
+    "Vindemiatrix", "Zephyr",
+})
+
+
+def normalize_tts_engine(value: Any) -> str:
+    model = str(value or "").strip().casefold()
+    return model if model in GEMINI_TTS_MODELS else LOCAL_TTS_ENGINE
+
+
+def gemini_voice_for_local_spec(voice: str) -> str:
+    blend = parse_voice_blend_spec(voice)
+    if blend is not None:
+        voice = blend["voice_a"] if blend["voice_a_weight"] >= 50 else blend["voice_b"]
+    return _GEMINI_VOICE_BY_LOCAL_ID[normalize_narrator_voice(voice)]
+
+
 MIN_TTS_SPEED_PERCENT = 50
 MAX_TTS_SPEED_PERCENT = 200
 DEFAULT_TTS_SPEED_PERCENT = 100
@@ -132,6 +173,7 @@ def normalize_tts_audio_fields(raw_audio: Any, *, tts_enabled: bool = True) -> d
 
     return {
         "narrator_enabled": narrator_enabled,
+        "tts_engine": normalize_tts_engine(raw_audio.get("tts_engine")),
         "player_enabled": tts_enabled and _safe_bool(raw_audio.get("player_enabled"), True),
         "player_tts_volume": _clamped_int(raw_audio.get("player_tts_volume"), DEFAULT_TTS_VOLUME_PERCENT, 0, 100),
         "player_tts_speed": normalize_tts_speed_percent(raw_audio.get("player_tts_speed")),

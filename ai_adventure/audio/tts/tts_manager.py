@@ -18,6 +18,7 @@ from ai_adventure.audio.pronunciation import (
 )
 from ai_adventure.audio.tts_request import TTSRequest
 from ai_adventure.audio.tts_settings import (
+    GEMINI_TTS_MODELS,
     normalize_narrator_voice_spec,
     parse_voice_blend_spec,
 )
@@ -370,10 +371,12 @@ class TTSManager:
         engine_factory: Callable[[], TTSEngine] | None = None,
         default_voice: str = "",
         available_voices: dict[str, str] | None = None,
+        gemini_engine_factory: Callable[[str], TTSEngine] | None = None,
     ) -> None:
         self.engine = engine
         self.disabled_reason = disabled_reason.strip()
         self._engine_factory = engine_factory
+        self._gemini_engine_factory = gemini_engine_factory
         self._default_voice = default_voice
         self._available_voices = available_voices or {}
 
@@ -381,28 +384,32 @@ class TTSManager:
     def is_available(self) -> bool:
         """Returns True when a TTS engine is ready."""
 
-        return self.engine is not None or self._engine_factory is not None
+        return any((self.engine, self._engine_factory, self._gemini_engine_factory))
 
     def synthesize_to_file(self, request: TTSRequest) -> Path | None:
         """Synthesizes speech using the active engine, if available."""
 
         metrics = request.metrics
-        initialization_ms = self._ensure_engine()
-        if metrics is not None:
-            metrics.initialization_ms = initialization_ms
-
-        if self.engine is None:
-            if metrics is not None:
-                metrics.failure_reason = "engine_unavailable"
-            if self.disabled_reason:
-                LOGGER.warning("TTS is unavailable: %s", self.disabled_reason)
-            return None
-
-        if metrics is not None:
-            metrics.backend = self.engine.backend
-            metrics.model = self.engine.model
         try:
-            return self.engine.synthesize_to_file(request)
+            if request.engine in GEMINI_TTS_MODELS:
+                if metrics is not None:
+                    metrics.backend = "gemini"
+                    metrics.model = request.engine
+                engine = self._gemini_engine_factory(request.engine) if self._gemini_engine_factory else None
+            else:
+                initialization_ms = self._ensure_engine()
+                if metrics is not None:
+                    metrics.initialization_ms = initialization_ms
+                engine = self.engine
+            if engine is None:
+                if metrics is not None:
+                    metrics.failure_reason = "engine_unavailable"
+                LOGGER.warning("Selected TTS engine is unavailable.")
+                return None
+            if metrics is not None:
+                metrics.backend = engine.backend
+                metrics.model = engine.model
+            return engine.synthesize_to_file(request)
         except Exception as error:
             if metrics is not None:
                 metrics.failure_reason = metrics.failure_reason or "engine_error"
@@ -449,8 +456,16 @@ def create_tts_manager(
     model_path: str | Path,
     voices_path: str | Path,
     output_directory: str | Path,
+    gemini_api_key_path: Path | None = None,
 ) -> TTSManager:
     """Creates the default local Kokoro TTS manager."""
+
+    def create_cloud_engine(model: str) -> TTSEngine:
+        from ai_adventure.audio.tts.gemini_tts import GeminiTTSEngine
+
+        return GeminiTTSEngine(
+            model=model, api_key_path=gemini_api_key_path, output_directory=Path(output_directory),
+        )
 
     return TTSManager(
         engine_factory=lambda: _create_preferred_tts_engine(
@@ -460,6 +475,7 @@ def create_tts_manager(
         ),
         default_voice=KokoroOnnxTTSEngine.DEFAULT_VOICE,
         available_voices=KokoroOnnxTTSEngine.AVAILABLE_VOICES,
+        gemini_engine_factory=create_cloud_engine if gemini_api_key_path is not None else None,
     )
 
 

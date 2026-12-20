@@ -1105,7 +1105,7 @@ class SettingsScreen(RepositoryBackedWidget):
         voice: str | None = None,
         volume: int | None = None,
         speed: int | None = None,
-        *, text: str | None = None,
+        *, text: str | None = None, tts_engine: str | None = None,
     ) -> bool:
         """Plays the selected voice sample."""
 
@@ -1118,6 +1118,7 @@ class SettingsScreen(RepositoryBackedWidget):
             self._tts_volume_value() if volume is None else int(volume),
             DEFAULT_TTS_SPEED_PERCENT if speed is None else int(speed),
             text=text,
+            tts_engine=tts_engine,
         )
 
     def _tts_volume_value(self) -> int:

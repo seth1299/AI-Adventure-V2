@@ -23,7 +23,7 @@ The retired mechanical engine and its behavior are preserved in [mechanical_comb
 
 ## Equipment and location storage
 
-The Character sheet scrolls vertically instead of compressing profile fields when Equipment needs more room. Vitals displays carried weight, total capacity, and the base/bag breakdown. A directly carried backpack contributes its declared `carrying_capacity_lb` before it is equipped; equipping it does not add that bonus a second time. Missing capacity metadata contributes no bonus. New Gemini item contracts request realistic positive capacities for usable bags and containers.
+The Character sheet scrolls vertically instead of compressing profile fields when Equipment needs more room. The player's carrying capacity is five pounds per point of Strength. Each bag's `carrying_capacity_lb` is its own cargo limit. A loose carried bag and its contents count toward player load. An equipped bag still contributes its own weight, and its contents count against its cargo limit. New Gemini item contracts request realistic positive capacities for usable bags and containers.
 
 Hand slots accept Weapons, with two-handed weapons restricted to Main Hand; Off Hand also accepts shield coverage. Armor fills its declared body coverage, and Back accepts containers declared for that slot. Ordinary food and supplies have no equipment slot. Existing multi-slot coverage and owned-copy limits remain enforced.
 

@@ -279,6 +279,37 @@ class SavedCharacterTests(QtTestCase):
         self.assertFalse(path.exists())
         self.assertFalse(library.directory.exists())
 
+    def test_hidden_characters_stay_hidden_when_library_reopens_and_can_be_restored(self):
+        directory = self.root / "saved_characters"
+        library = SavedCharacterLibrary(directory, include_bundled=True)
+        bundled = library.bundled()[0]
+        personal_id = library.save(self.profile, library_name="Personal Character")
+        dialog = SavedCharactersDialog(library)
+        self.addCleanup(dialog.close)
+        for character_id in (bundled.id, personal_id):
+            dialog._reload(character_id)
+            self.assertEqual(dialog.hide_button.text(), "Hide")
+            dialog.hide_button.click()
+            self.assertNotIn(character_id, {entry.id for entry in dialog.characters})
+
+        reopened = SavedCharacterLibrary(directory, include_bundled=True)
+        self.assertTrue(reopened.is_hidden(bundled.id))
+        self.assertTrue(reopened.is_hidden(personal_id))
+        self.assertEqual(reopened.resolve(bundled.display_name, bundled_only=True).id, bundled.id)
+        self.assertEqual(reopened.resolve("Personal Character").id, personal_id)
+
+        chooser = SavedCharactersDialog(reopened, choose=True)
+        self.addCleanup(chooser.close)
+        self.assertNotIn(bundled.id, {entry.id for entry in chooser.characters})
+        chooser.show_hidden_checkbox.setChecked(True)
+        chooser._reload(bundled.id)
+        self.assertIn("Hidden", chooser.list_widget.currentItem().text())
+        self.assertEqual(chooser.hide_button.text(), "Unhide")
+        chooser.hide_button.click()
+        chooser.show_hidden_checkbox.setChecked(False)
+        self.assertIn(bundled.id, {entry.id for entry in chooser.characters})
+        self.assertNotIn(personal_id, {entry.id for entry in chooser.characters})
+
     def test_template_manager_links_selected_character_and_can_return_to_manual(self):
         measurements = {"height_cm": 168, "height_unit": "cm", "weight_lb": 130, "weight_unit": "lb"}
         entry_id = self.library.save({**self.profile, "species": "Human", "age": 27, **measurements}, library_name="My Courier")

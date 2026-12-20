@@ -1938,6 +1938,8 @@ def _npc_context_profile(npc: dict[str, Any]) -> dict[str, Any]:
         "public_description",
         "player_facing_information",
         "gender_identity",
+        "height",
+        "weight",
         "age",
         "species",
         "knowledge_scope",

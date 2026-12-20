@@ -2614,6 +2614,8 @@ class NewGameWizard(QWizard):
             self._sync_character_pronoun_controls
         )
         self._set_character_pronouns(DEFAULT_CHARACTER_PRONOUNS)
+        self.character_gender_input = QLineEdit()
+        self.character_gender_input.setPlaceholderText("Optional")
         self._preferred_character_species = ""
         self.character_species_combo = CharacterSpeciesCombo()
         self.character_species_combo.activated.connect(self._remember_character_species)
@@ -2652,6 +2654,7 @@ class NewGameWizard(QWizard):
         layout.addRow("Name Pronunciation:", self.character_name_pronunciation_input)
         layout.addRow("Pronouns:", self.character_pronouns_combo)
         layout.addRow("Custom Pronouns:", self.character_custom_pronouns_input)
+        layout.addRow("Gender:", self.character_gender_input)
         layout.addRow("Species:", self.character_species_combo)
         layout.addRow("Age:", self.character_age_input)
         self.character_measurements.add_rows(layout)
@@ -2675,6 +2678,7 @@ class NewGameWizard(QWizard):
             "name": self.character_name_input.text(),
             "name_pronunciation": self.character_name_pronunciation_input.text(),
             "pronouns": self._character_pronouns_from_controls(),
+            "gender_identity": self.character_gender_input.text().strip(),
             "species": self.character_species_combo.currentData() or "",
             "age": self.character_age_input.age(),
             **self.character_measurements.profile(),
@@ -2687,6 +2691,7 @@ class NewGameWizard(QWizard):
         self.character_name_input.setText(character["name"])
         self.character_name_pronunciation_input.setText(character["name_pronunciation"])
         self._set_character_pronouns(character["pronouns"])
+        self.character_gender_input.setText(character.get("gender_identity") or "")
         self._preferred_character_species = character.get("species") or ""
         self._sync_character_species()
         self.character_age_input.setValue(normalize_character_age(character.get("age")) or 0)
@@ -4466,7 +4471,7 @@ class NewGameWizard(QWizard):
         voice: str | None = None,
         volume: int | None = None,
         speed: int | None = None,
-        *, text: str | None = None,
+        *, text: str | None = None, tts_engine: str | None = None,
     ) -> bool:
         """Plays the selected narrator voice sample."""
 
@@ -4484,6 +4489,7 @@ class NewGameWizard(QWizard):
             self._tts_volume_value() if volume is None else int(volume),
             DEFAULT_TTS_SPEED_PERCENT if speed is None else int(speed),
             text=text,
+            tts_engine=tts_engine,
         )
 
     def _tts_settings_value(self) -> dict[str, Any]:

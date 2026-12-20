@@ -39,7 +39,9 @@ class StartingInventoryTests(QtTestCase):
         ], self.sites, 10)
         preview = proposal.preview(self.repo)
         self.assertEqual(preview["load"]["weight_lb"], 8)
-        self.assertEqual(preview["load"]["capacity_lb"], 20)
+        self.assertEqual(preview["load"]["capacity_lb"], 10)
+        satchel = next(pool for pool in preview["load"]["cargo"].values() if pool["name"] == "Satchel")
+        self.assertEqual((satchel["weight_lb"], satchel["capacity_lb"]), (6, 10))
         self.assertFalse(preview["error"])
         self.assertEqual(self.repo.list_inventory_items(), before)
         self.assertEqual(self.repo.list_history(), history)
@@ -64,19 +66,23 @@ class StartingInventoryTests(QtTestCase):
         self.assertEqual([item["name"] for item in dialog.selected_items()], ["Flask"])
         self.assertEqual(self.repo.list_inventory_items(), [])
 
-    def test_removing_carried_bag_recalculates_bonus_and_unloads_children_explicitly(self):
+    def test_removing_carried_bag_recalculates_weight_and_unloads_children_explicitly(self):
         proposal = StartingInventoryReview([
             {"name": "Bag", "category": "Container", "quantity": 1, "weight_lb": 1,
              "carrying_capacity_lb": 10, "storage_location": "actively_carried"},
             {"name": "Tools", "quantity": 1, "weight_lb": 8, "storage_location": "Bag"},
-        ], self.sites, 5)
+        ], self.sites, 9)
         dialog = StartingInventoryReviewDialog(self.repo, proposal)
         self.addCleanup(dialog.deleteLater)
         self.assertTrue(dialog.continue_button.isEnabled())
+        self.assertEqual(dialog.preview["load"]["weight_lb"], 9)
         dialog.quantity_inputs[0].setValue(0)
         self.assertEqual(dialog.storage_inputs[1].currentData(), "actively_carried")
-        self.assertFalse(dialog.continue_button.isEnabled())
+        self.assertEqual(dialog.preview["load"]["weight_lb"], 8)
+        self.assertEqual(dialog.preview["load"]["capacity_lb"], 9)
+        self.assertTrue(dialog.continue_button.isEnabled())
         dialog.storage_inputs[1].setCurrentText("Kit's Shop")
+        self.assertEqual(dialog.preview["load"]["weight_lb"], 0)
         self.assertTrue(dialog.continue_button.isEnabled())
 
     def test_basic_explicit_storage_uses_finalized_shop_name(self):

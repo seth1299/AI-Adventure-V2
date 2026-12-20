@@ -84,6 +84,9 @@ class CharacterScreen(RepositoryBackedWidget):
             self._handle_pronouns_changed
         )
         self.custom_pronouns_input.editingFinished.connect(self._save_character)
+        self.gender_input = QLineEdit()
+        self.gender_input.setPlaceholderText("Optional")
+        self.gender_input.editingFinished.connect(self._save_character)
         self.species_combo = CharacterSpeciesCombo()
         self.species_combo.currentIndexChanged.connect(self._save_character)
         self.age_input = CharacterAgeInput()
@@ -115,6 +118,7 @@ class CharacterScreen(RepositoryBackedWidget):
             self.custom_pronouns_label,
             self.custom_pronouns_input,
         )
+        identity_layout.addRow("Gender:", self.gender_input)
         self.name_pronunciation_label = QLabel("Name Pronunciation:")
         identity_layout.addRow(
             self.name_pronunciation_label,
@@ -163,6 +167,8 @@ class CharacterScreen(RepositoryBackedWidget):
         self.profile_title_label.setStyleSheet("font-size: 24px; font-weight: 700;")
 
         self.profile_pronouns_label = QLabel()
+        self.profile_gender_label = QLabel()
+        self.profile_gender_label.setTextFormat(Qt.TextFormat.PlainText)
         self.profile_pronunciation_label = QLabel()
         self.profile_species_label = QLabel()
         self.profile_species_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -177,6 +183,7 @@ class CharacterScreen(RepositoryBackedWidget):
         )
         profile_identity_layout = QFormLayout()
         profile_identity_layout.addRow("Pronouns:", self.profile_pronouns_label)
+        profile_identity_layout.addRow("Gender:", self.profile_gender_label)
         profile_identity_layout.addRow(
             "Name Pronunciation:", self.profile_pronunciation_label
         )
@@ -392,6 +399,7 @@ class CharacterScreen(RepositoryBackedWidget):
 
         self.profile_title_label.setText(self.name_input.text().strip() or "Unnamed Character")
         self.profile_pronouns_label.setText(self._pronouns_from_controls() or "Not specified")
+        self.profile_gender_label.setText(self.gender_input.text().strip() or "Not specified")
         pronunciation = self.name_pronunciation_input.text().strip()
         self.profile_pronunciation_label.setText(pronunciation or "Not specified")
         self.profile_species_label.setText(self.species_combo.currentData() or "Not specified")
@@ -485,6 +493,7 @@ class CharacterScreen(RepositoryBackedWidget):
                 self.name_input.clear()
                 self.name_pronunciation_input.clear()
                 self._set_pronouns(DEFAULT_CHARACTER_PRONOUNS)
+                self.gender_input.clear()
                 self.species_combo.set_species([], "")
                 self.age_input.setValue(0)
                 self.measurements.set_profile({})
@@ -502,6 +511,7 @@ class CharacterScreen(RepositoryBackedWidget):
             self.name_input.setText(state.player.name)
             self.name_pronunciation_input.setText(state.player.name_pronunciation)
             self._set_pronouns(state.player.pronouns)
+            self.gender_input.setText(str(state.settings.values.get("player.gender_identity") or ""))
             self.species_combo.set_species(
                 normalize_world_species(state.settings.values.get("world.species")),
                 state.player.species,
@@ -581,6 +591,7 @@ class CharacterScreen(RepositoryBackedWidget):
             "name": self.name_input.text().strip(),
             "name_pronunciation": self.name_pronunciation_input.text().strip(),
             "pronouns": self._pronouns_from_controls(),
+            "gender_identity": self.gender_input.text().strip(),
             "species": self.species_combo.currentData() or "",
             "age": self.age_input.age(),
             **self.measurements.profile(),
@@ -624,6 +635,7 @@ class CharacterScreen(RepositoryBackedWidget):
                 payload["name_pronunciation"],
             )
             repository.set_setting("player.pronouns", payload["pronouns"])
+            repository.set_setting("player.gender_identity", payload["gender_identity"])
             repository.set_setting("player.species", payload["species"])
             repository.set_setting("player.age", payload["age"])
             repository.set_player_measurements(payload)

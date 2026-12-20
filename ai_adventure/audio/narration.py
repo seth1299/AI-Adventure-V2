@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from hashlib import sha256
+from io import BytesIO
+import json
 import logging
 import queue
 import re
@@ -11,6 +14,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
+from ai_adventure.audio.narration_cache import NarrationCache
 from ai_adventure.audio.ssmd import (
     apply_ssmd_say_as_tags,
     apply_structural_pause_markers,
@@ -19,13 +23,17 @@ from ai_adventure.audio.ssmd import (
 from ai_adventure.audio.tts_request import TTSRequest, TTSSynthesisMetrics
 from ai_adventure.audio.tts_settings import (
     DEFAULT_TTS_VOLUME_PERCENT,
+    GEMINI_TTS_MODELS,
+    LOCAL_TTS_ENGINE,
     normalize_narrator_voice_spec,
     tts_speed_multiplier,
 )
 from ai_adventure.audio.voices import (
     DEFAULT_NARRATOR_VOICE,
     NARRATOR_SAMPLE_TEXT,
+    PLAYER_SAMPLE_TEXT,
 )
+from ai_adventure.audio.voice_previews import PREVIEW_DIRECTORY, PREVIEW_TEXT, preview_key
 from ai_adventure.text_sanitization import EnglishTextNormalization, sanitize_english_text
 
 
@@ -78,13 +86,17 @@ class GeneratedNarrationChunk:
     sound_effects_before: tuple[str, ...] = ()
     sound_effects_after: tuple[str, ...] = ()
     volume: float | None = None
+    cached_audio: bytes | None = None
 
 
 class NarrationPlayer:
     """Generates and plays text-to-speech narration in queued chunks."""
 
-    def __init__(self, tts_manager: TTSManagerProtocol) -> None:
+    def __init__(
+        self, tts_manager: TTSManagerProtocol, *, voice_preview_cache: Path | None = None
+    ) -> None:
         self.tts_manager = tts_manager
+        self._voice_preview_cache = voice_preview_cache
         self.enabled = True
         self.volume = DEFAULT_TTS_VOLUME_PERCENT / 100.0
         self.voice = normalize_narrator_voice_spec(tts_manager.get_default_voice())
@@ -92,6 +104,7 @@ class NarrationPlayer:
         self.player_volume = DEFAULT_TTS_VOLUME_PERCENT / 100.0
         self.player_speed = 1.0
         self.narrator_enabled = True
+        self.tts_engine = LOCAL_TTS_ENGINE
         self.player_enabled = True
         self._pygame: Any = None
         self._initialized = False
@@ -109,6 +122,7 @@ class NarrationPlayer:
         self.player_speed = tts_speed_multiplier(clean["player_tts_speed"])
         self.narrator_enabled = clean["narrator_enabled"]
         self.player_enabled = clean["player_enabled"]
+        self.tts_engine = clean["tts_engine"]
 
     def _initialize_audio(self) -> None:
         """Initializes pygame audio for narration playback."""
@@ -204,11 +218,11 @@ class NarrationPlayer:
         speaker_cues: list[dict[str, str]] | None = None,
         tts_text_transform: Callable[[str], str] | None = None,
         on_sound_effect: Callable[[str], None] | None = None,
+        tts_engine: str | None = None,
+        recording: NarrationCache | None = None,
     ) -> bool:
-        """Plays local narration without contacting the AI."""
+        """Plays a sample using the selected or currently configured engine."""
 
-        if text is None:
-            text = NARRATOR_SAMPLE_TEXT
         previous_enabled = self.enabled
 
         sample_volume = self.volume
@@ -230,21 +244,80 @@ class NarrationPlayer:
             if not previous_enabled:
                 self.set_enabled(False)
 
+        engine = tts_engine or self.tts_engine
+        voice_spec = normalize_narrator_voice_spec(voice or self.voice)
+        preset = preview_key(engine, voice_spec)
+        if (
+            preset is not None and recording is None
+            and text in (None, PLAYER_SAMPLE_TEXT) and not sound_effect_cues
+            and not speaker_cues and tts_text_transform is None and on_sound_effect is None
+            and self._initialized and self._pygame is not None
+        ):
+            session_id = self._begin_playback()
+            threading.Thread(
+                target=self._play_voice_preview,
+                args=(session_id, engine, voice_spec, preset, sample_volume, sample_speed, restore_enabled),
+                daemon=True,
+            ).start()
+            return True
+
         started = self.narrate(
-            text,
+            NARRATOR_SAMPLE_TEXT if text is None else text,
             voice=voice,
             sound_effect_cues=sound_effect_cues,
             speaker_cues=speaker_cues,
             tts_text_transform=tts_text_transform,
             on_sound_effect=on_sound_effect,
             on_complete=restore_enabled,
+            recording=recording,
             _sample_preferences=(sample_volume, sample_speed),
+            _tts_engine=tts_engine,
         )
 
         if not started:
             restore_enabled()
 
         return started
+
+    def _play_voice_preview(
+        self, session_id: int, engine: str, voice: str, preset: str,
+        volume: float, speed: float, on_complete: Callable[[], None],
+    ) -> None:
+        """Play a shipped preset clip or retain the first synthesis at this pace."""
+        audio_path = None
+        generated = None
+        try:
+            bundled = PREVIEW_DIRECTORY / engine / f"{preset}.ogg"
+            if speed == 1.0 and bundled.is_file():
+                audio_path = bundled
+            else:
+                cached = None
+                if self._voice_preview_cache is not None:
+                    cached = self._voice_preview_cache / engine / f"{preset}_{speed:.3f}.wav"
+                with self._generation_lock:
+                    if not self._is_active_session(session_id):
+                        return
+                    if cached is not None and cached.is_file():
+                        audio_path = cached
+                    else:
+                        generated = self.tts_manager.synthesize_to_file(TTSRequest(
+                            text=PREVIEW_TEXT, voice=voice, speed=speed, engine=engine,
+                        ))
+                        audio_path = generated
+                        if generated is not None and cached is not None:
+                            try:
+                                cached.parent.mkdir(parents=True, exist_ok=True)
+                                generated.replace(cached)
+                                audio_path = cached
+                            except OSError as error:
+                                LOGGER.warning("Unable to retain voice preview: %s", error)
+
+            if audio_path is not None and self._is_active_session(session_id):
+                self._play_file_blocking(audio_path, session_id, volume=volume)
+        finally:
+            _delete_file(generated)
+            if self._is_active_session(session_id):
+                on_complete()
 
     def narrate(
         self,
@@ -257,11 +330,16 @@ class NarrationPlayer:
         on_chunk_start: Callable[[str], None] | None = None,
         on_sound_effect: Callable[[str], None] | None = None,
         on_complete: Callable[[], None] | None = None,
+        recording: NarrationCache | None = None,
         _sample_preferences: tuple[float, float] | None = None,
+        _tts_engine: str | None = None,
     ) -> bool:
         """Starts narrating text in generated chunks."""
 
-        if not self.enabled or not self.tts_manager.is_available:
+        tts_engine = _tts_engine or self.tts_engine
+        if tts_engine not in GEMINI_TTS_MODELS:
+            recording = None
+        if not self.enabled or (recording is None and not self.tts_manager.is_available):
             return False
 
         normalization = EnglishTextNormalization()
@@ -280,6 +358,7 @@ class NarrationPlayer:
                 LOGGER.info("TTS message contained no speakable text.", extra={"tts_metrics": {
                     "event": "message",
                     "narration_id": uuid4().hex,
+                    "requested_engine": tts_engine,
                     "status": "no_speakable_text",
                     "input_characters": len(text),
                     "unsupported_unicode_characters": normalization.unsupported_unicode_characters,
@@ -293,24 +372,20 @@ class NarrationPlayer:
             LOGGER.warning("Cannot narrate because audio playback is unavailable.")
             return False
 
-        self.stop()
-
-        with self._state_lock:
-            self._session_id += 1
-            session_id = self._session_id
+        session_id = self._begin_playback()
 
         session_voice = normalize_narrator_voice_spec(
             voice or self.voice or DEFAULT_NARRATOR_VOICE
         )
-        audio_queue: queue.Queue[GeneratedNarrationChunk | None] = queue.Queue(
-            maxsize=max(2, len(chunks))
-        )
+        audio_queue: queue.Queue[GeneratedNarrationChunk | None] = queue.Queue()
         producer = threading.Thread(
             target=self._produce_chunks,
             args=(session_id, chunks, audio_queue, session_voice, _sample_preferences),
             kwargs={
                 "input_characters": len(text),
                 "unsupported_unicode_characters": normalization.unsupported_unicode_characters,
+                "tts_engine": tts_engine,
+                "recording": recording,
             },
             daemon=True,
         )
@@ -328,6 +403,12 @@ class NarrationPlayer:
         producer.start()
         consumer.start()
         return True
+
+    def _begin_playback(self) -> int:
+        self.stop()
+        with self._state_lock:
+            self._session_id += 1
+            return self._session_id
 
     def stop(self) -> None:
         """Stops active narration and invalidates pending generated chunks."""
@@ -351,16 +432,32 @@ class NarrationPlayer:
         *,
         input_characters: int | None = None,
         unsupported_unicode_characters: int = 0,
+        tts_engine: str = LOCAL_TTS_ENGINE,
+        recording: NarrationCache | None = None,
     ) -> None:
         """Generates audio files while earlier chunks are being played."""
 
         narration_id = uuid4().hex
         started = time.perf_counter()
-        generated = failed = muted = synthesized_characters = 0
+        generated = failed = muted = replayed = synthesized_characters = 0
         synthesis_ms = audio_ms = 0.0
         backends = set()
+        models = set()
         completed = False
+        cached_chunks = None
+        recording_chunks: list[bytes] = []
         try:
+            if recording is not None:
+                # Match the visible passage and its cues independently of voice and speed settings.
+                signature = sha256(json.dumps([
+                    (chunk.display_text, chunk.sound_effects_before, chunk.sound_effects_after, chunk.is_player)
+                    for chunk in chunks
+                ]).encode("utf-8")).hexdigest()
+                cached_recording = recording.load(signature, len(chunks))
+                if cached_recording is not None:
+                    cached_model, cached_chunks = cached_recording
+                    backends.add("gemini")
+                    models.add(cached_model)
             for chunk_index, chunk in enumerate(chunks, start=1):
                 if not self._is_active_session(session_id):
                     return
@@ -377,19 +474,20 @@ class NarrationPlayer:
                         else (self.volume, self.speed)
                     )
                     audio_path = None
-                    if audible:
+                    if audible and cached_chunks is None:
                         metrics = TTSSynthesisMetrics()
                         request = TTSRequest(
                             text=chunk.tts_text,
                             voice=normalize_narrator_voice_spec(chunk.voice_id or voice),
                             speed=speed,
                             metrics=metrics,
+                            engine=tts_engine,
                         )
                         chunk_started = time.perf_counter()
                         audio_path = self.tts_manager.synthesize_to_file(request)
                         elapsed_ms = (time.perf_counter() - chunk_started) * 1000
 
-                if audible:
+                if audible and cached_chunks is None:
                     succeeded = audio_path is not None
                     generated += int(succeeded)
                     failed += int(not succeeded)
@@ -399,6 +497,8 @@ class NarrationPlayer:
                     audio_ms += metrics.audio_ms or 0
                     if metrics.backend:
                         backends.add(metrics.backend)
+                    if metrics.model:
+                        models.add(metrics.model)
                     unsupported = metrics.normalization.unsupported_unicode_characters
                     unsupported_unicode_characters += unsupported
                     LOGGER.info("TTS chunk synthesis finished.", extra={"tts_metrics": {
@@ -413,7 +513,7 @@ class NarrationPlayer:
                         "backend": metrics.backend,
                         "model": metrics.model,
                         "language": metrics.language,
-                        "voice": request.voice,
+                        "voice": metrics.voice or request.voice,
                         "speed": request.speed,
                         "synthesis_ms": round(elapsed_ms, 2),
                         "initialization_ms": metrics.initialization_ms,
@@ -421,10 +521,17 @@ class NarrationPlayer:
                         "failure_reason": metrics.failure_reason,
                         "error_type": metrics.error_type,
                     }})
-                    if not succeeded:
-                        continue
-                else:
+                    if recording is not None and audio_path is not None:
+                        try:
+                            recording_chunks.append(audio_path.read_bytes())
+                        except OSError as error:
+                            LOGGER.warning("Unable to capture narration chunk: %s", error)
+                            recording = None
+                            recording_chunks.clear()
+                elif not audible:
                     muted += 1
+                else:
+                    replayed += 1
 
                 queue_item = GeneratedNarrationChunk(
                     audio_path=audio_path,
@@ -432,16 +539,22 @@ class NarrationPlayer:
                     display_text=chunk.display_text,
                     sound_effects_before=chunk.sound_effects_before,
                     sound_effects_after=chunk.sound_effects_after,
+                    cached_audio=cached_chunks[chunk_index - 1] if audible and cached_chunks is not None else None,
                 )
 
-                if not self._put_queue_item(session_id, audio_queue, queue_item):
+                if not self._is_active_session(session_id):
                     _delete_file(audio_path)
                     return
+                audio_queue.put_nowait(queue_item)
             completed = self._is_active_session(session_id)
+            if completed and recording is not None and len(recording_chunks) == len(chunks):
+                recording.store(signature, tts_engine, recording_chunks)
         finally:
             status = "completed"
             if not completed:
                 status = "interrupted" if self._is_active_session(session_id) else "cancelled"
+            elif replayed:
+                status = "cached_replay"
             elif failed:
                 status = "partial" if generated else "failed"
             elif not generated:
@@ -456,15 +569,18 @@ class NarrationPlayer:
                 "unsupported_unicode_characters": unsupported_unicode_characters,
                 "chunk_count": len(chunks),
                 "generated_chunks": generated,
+                "cached_chunks": replayed,
                 "failed_chunks": failed,
                 "muted_chunks": muted,
-                "unprocessed_chunks": len(chunks) - generated - failed - muted,
+                "unprocessed_chunks": len(chunks) - generated - failed - muted - replayed,
                 "backends": sorted(backends),
+                "models": sorted(models),
+                "requested_engine": tts_engine,
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
                 "synthesis_ms": round(synthesis_ms, 2),
                 "audio_ms": round(audio_ms, 2),
             }})
-            self._put_queue_item(session_id, audio_queue, None)
+            audio_queue.put_nowait(None)
 
     def _play_chunks(
         self,
@@ -476,11 +592,8 @@ class NarrationPlayer:
     ) -> None:
         """Plays generated chunks in order."""
 
-        while self._is_active_session(session_id):
-            try:
-                queue_item = audio_queue.get(timeout=0.25)
-            except queue.Empty:
-                continue
+        while True:
+            queue_item = audio_queue.get()
 
             if queue_item is None:
                 if self._is_active_session(session_id) and on_complete is not None:
@@ -488,27 +601,33 @@ class NarrationPlayer:
                 return
 
             try:
+                if not self._is_active_session(session_id):
+                    continue
                 if on_sound_effect is not None:
                     for filename in queue_item.sound_effects_before:
                         on_sound_effect(filename)
                 if on_chunk_start is not None:
                     on_chunk_start(queue_item.display_text)
-                if queue_item.audio_path is not None:
-                    self._play_file_blocking(queue_item.audio_path, session_id, **({"volume": queue_item.volume} if queue_item.volume is not None else {}))
+                audio = queue_item.cached_audio if queue_item.cached_audio is not None else queue_item.audio_path
+                if audio is not None:
+                    self._play_file_blocking(audio, session_id, volume=queue_item.volume)
                 if on_sound_effect is not None:
                     for filename in queue_item.sound_effects_after:
                         on_sound_effect(filename)
             finally:
                 _delete_file(queue_item.audio_path)
 
-    def _play_file_blocking(self, audio_path: Path, session_id: int, *, volume: float | None = None) -> None:
+    def _play_file_blocking(self, audio: Path | bytes, session_id: int, *, volume: float | None = None) -> None:
         """Plays one generated narration file and waits for it to finish."""
 
         if self._pygame is None:
             return
 
         try:
-            sound = self._pygame.mixer.Sound(str(audio_path))
+            if isinstance(audio, bytes):
+                sound = self._pygame.mixer.Sound(file=BytesIO(audio))
+            else:
+                sound = self._pygame.mixer.Sound(str(audio))
             channel = self._pygame.mixer.Channel(TTS_CHANNEL_INDEX)
             channel.set_volume(self.volume if volume is None else volume)
             channel.play(sound)
@@ -516,31 +635,13 @@ class NarrationPlayer:
             while self._is_active_session(session_id) and channel.get_busy():
                 self._pygame.time.wait(PLAYBACK_POLL_INTERVAL_MS)
         except Exception as error:
-            LOGGER.warning("Failed to play narrator chunk %s: %s", audio_path, error)
+            LOGGER.warning("Failed to play narrator chunk: %s", error)
 
     def _is_active_session(self, session_id: int) -> bool:
         """Returns True when the session is still current and enabled."""
 
         with self._state_lock:
             return self.enabled and session_id == self._session_id
-
-    def _put_queue_item(
-        self,
-        session_id: int,
-        audio_queue: queue.Queue[GeneratedNarrationChunk | None],
-        item: GeneratedNarrationChunk | None,
-    ) -> bool:
-        """Puts a queue item while allowing disabled sessions to exit."""
-
-        while self._is_active_session(session_id):
-            try:
-                audio_queue.put(item, timeout=0.25)
-                return True
-            except queue.Full:
-                continue
-
-        return False
-
 
 def sanitize_tts_text(text: str) -> str:
     """Removes UI-only text and prepares SSMD text for TTS synthesis."""

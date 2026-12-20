@@ -36,6 +36,10 @@ _BENCHMARK_LOG_LOCK = threading.Lock()
 
 _TEXT_PRICING = {option["value"]: option for option in TEXT_MODEL_OPTIONS}
 _IMAGE_PRICING = {option["value"]: option for option in IMAGE_MODEL_OPTIONS}
+_TTS_AUDIO_RATES = {
+    "gemini-3.8-flash-tts": 9.0,
+    "gemini-3.8-flash-lite-tts": 6.0,
+}
 _DECISIONS_RATES = {"input": 0.10, "output": 0.0, "cached_input": None}
 
 
@@ -77,6 +81,10 @@ def message_type_for_operation(operation: str) -> str:
         return "New Game Setup"
     if operation == "generate":
         return "Image Generation"
+    if operation == "_generate_tts_chunk":
+        return "Speech Generation"
+    if operation == "_decide_image_reuse":
+        return "Image Reuse Decisions"
     return "Other AI Operation"
 
 
@@ -132,6 +140,21 @@ def record_attempt(*, label, model, attempt, started, response=None, degraded=Fa
         key: (metadata.get(source) if isinstance(metadata, dict) else getattr(metadata, source, None))
         for key, source in INTERACTION_TOKEN_FIELDS.items()
     }
+    if model in _TTS_AUDIO_RATES:
+        output_breakdown = (metadata.get("output_tokens_by_modality") if isinstance(metadata, dict)
+                            else getattr(metadata, "output_tokens_by_modality", None))
+        audio_counts = [
+            entry.get("tokens") if isinstance(entry, dict) else getattr(entry, "tokens", None)
+            for entry in output_breakdown or []
+            if str(entry.get("modality") if isinstance(entry, dict)
+                   else getattr(entry, "modality", "")).casefold() == "audio"
+        ]
+        # The TTS request asks for audio only. Use the reported total when
+        # Gemini omits the modality breakdown.
+        audio_tokens = usage["candidates_token_count"] if not output_breakdown else None
+        if audio_counts and all(type(count) is int and count >= 0 for count in audio_counts):
+            audio_tokens = sum(audio_counts)
+        details = {**(details or {}), "audio_output_token_count": audio_tokens}
     succeeded = response is not None and getattr(response, "status", "completed") == "completed"
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
     if metrics is not None:
@@ -185,6 +208,21 @@ def _attempt_cost(attempt: dict, *, timestamp: str) -> tuple[float | None, dict 
     model = attempt.get("model")
     if not isinstance(model, str):
         return None, None
+    if model in _TTS_AUDIO_RATES:
+        prompt = attempt.get("prompt_token_count")
+        output = attempt.get("audio_output_token_count")
+        if type(prompt) is not int or type(output) is not int or min(prompt, output) < 0:
+            return None, None
+        increased = timestamp[:10] >= FLASH_RATE_CHANGE_DATE
+        input_rate = 1.0 if increased else 0.5
+        audio_rate = _TTS_AUDIO_RATES[model] * (2 if increased else 1)
+        return (prompt * input_rate + output * audio_rate) / 1_000_000, {
+            "currency": "USD",
+            "tier": "standard",
+            "text_input_usd_per_million": input_rate,
+            "audio_output_usd_per_million": audio_rate,
+            "effective_date": FLASH_RATE_CHANGE_DATE if increased else MODEL_CATALOG_REVIEWED_DATE,
+        }
     image_option = _IMAGE_PRICING.get(model)
     if image_option is not None and isinstance(attempt.get("generated_image_count"), int):
         prompt = attempt.get("prompt_token_count")

@@ -6,25 +6,13 @@ from io import BytesIO
 import logging
 from pathlib import Path
 import re
-import sqlite3
 import time
 from typing import Any, Protocol
 
-from PIL import Image, ImageChops, ImageFilter
-
-try:
-    from rapidfuzz.fuzz import token_set_ratio as _rapidfuzz_token_set_ratio
-
-    def token_set_ratio(left: str, right: str) -> float:
-        return float(_rapidfuzz_token_set_ratio(left, right))
-except ImportError:  # pragma: no cover - the packaged build includes RapidFuzz.
-    from difflib import SequenceMatcher
-
-    def token_set_ratio(left: str, right: str) -> float:
-        return SequenceMatcher(None, left.casefold(), right.casefold()).ratio() * 100
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from ai_adventure.app.api_key_store import read_api_key
-from ai_adventure.bundled_images import adventure_image_genre, reusable_image_genre_keys
+from ai_adventure.bundled_images import adventure_image_genre
 from ai_adventure.ai.image_styles import (
     DEFAULT_IMAGE_STYLE,
     image_style_metadata,
@@ -33,6 +21,8 @@ from ai_adventure.ai.image_styles import (
 from ai_adventure.ai.model_catalog import DEFAULT_IMAGE_MODEL, normalize_image_model
 from ai_adventure.ai.gemini_client import create_gemini_client
 from ai_adventure.ai.request_metrics import measured_operation, record_attempt
+from ai_adventure.character_identity import normalize_character_measurements
+from ai_adventure.image_library import find_image_library_matches
 
 
 LOGGER = logging.getLogger(__name__)
@@ -66,6 +56,20 @@ VISUAL_COHERENCE_RULE = (
     "established design and defining traits, but never distort its structure or combine "
     "incompatible views just to display more details."
 )
+OPTICS_RULE = (
+    "Include magnifying glasses, lenses, and optical tools only when they are specified "
+    "or essential to recognizing the subject. For a skill icon, prefer the skill's "
+    "distinctive tool, material, or result over a magnifying glass used as shorthand "
+    "for investigation or expertise. Show clear "
+    "glass with a small neutral highlight and a believable view of the same subject "
+    "or scene through it. Use tinted or opaque glass only when described."
+)
+PORTRAIT_PROPORTIONS_RULE = (
+    "Use the supplied height and weight as cues for build and body proportions within "
+    "the waist-up crop. Follow the described appearance and any supplied gender. "
+    "Treat pronouns separately from gender. The physical traits are reference details "
+    "for the artwork and must never appear as printed labels."
+)
 LOCATION_STRUCTURE_RULE = (
     "For buildings, preserve coherent enclosing walls, roofs, floors, and structural supports. "
     "Choose a single plausible interior or exterior viewpoint. From outside, show interior "
@@ -78,8 +82,11 @@ LOCATION_STRUCTURE_RULE = (
 CUTOUT_SUBJECT_TYPES = frozenset({"skill", "inventory", "player", "npc", "bestiary"})
 CUTOUT_BACKGROUND_RULE = (
     "Isolate the subject on a completely flat, uniform pure magenta background "
-    "(RGB 255, 0, 255; #FF00FF), reaching every edge and filling any gaps in the subject. "
-    "Reserve magenta for the background only; use other colors for the subject. "
+    "(RGB 255, 0, 255; #FF00FF), reaching every canvas edge outside the silhouette. "
+    "Keep the matte out of the subject, including inside enclosed contours, glass, "
+    "lenses, windows, gemstones, reflections, and highlights. If a clear lens is "
+    "needed, position it entirely over opaque subject detail. The detail seen through "
+    "the lens should retain its own colors, with subtle neutral reflections. "
     "No tile, plaque, backing plate, scenery, floor, gradient, texture, cast shadow, "
     "or checkerboard. Keep the subject inside the canvas with clear background padding "
     "on all four edges, including below waist-up portraits."
@@ -244,6 +251,11 @@ class VisualAssetRequest:
         )
 
     @property
+    def visual_description(self) -> str:
+        """Describe visible traits without using the subject's in-game name."""
+        return self._unnamed(self.description, preserve_lowercase=True)
+
+    @property
     def external_prompt(self) -> str:
         """A portable art brief containing only visually relevant instructions."""
         if self.subject_type == "region_map":
@@ -283,9 +295,11 @@ class VisualAssetRequest:
             f"Description: {self._unnamed(self.description, preserve_lowercase=True)}",
             " ".join(constraints),
             f"Focus: {focus}",
+            PORTRAIT_PROPORTIONS_RULE if self.subject_type in {"player", "npc"} else "",
             CUTOUT_BACKGROUND_RULE if self.uses_transparent_background else "",
             f"Composition: {self.aspect_ratio} aspect ratio; keep the subject clear and prominent.",
             VISUAL_COHERENCE_RULE,
+            OPTICS_RULE,
             LOCATION_STRUCTURE_RULE if self.subject_type == "location" else "",
             "Avoid captions, signatures, watermarks, borders, and split panels.",
             WORDLESS_ART_RULE,
@@ -358,9 +372,11 @@ class VisualAssetRequest:
                 "coloration, texture, and distinctive traits easy to recognize."
             ),
         }[self.subject_type]
+        if self.subject_type in {"player", "npc"}:
+            subject_instruction += " " + PORTRAIT_PROPORTIONS_RULE
         if self.uses_transparent_background:
             subject_instruction += " " + CUTOUT_BACKGROUND_RULE
-        subject_instruction += " " + VISUAL_COHERENCE_RULE
+        subject_instruction += " " + VISUAL_COHERENCE_RULE + " " + OPTICS_RULE
         if self.subject_type == "location":
             subject_instruction += " " + LOCATION_STRUCTURE_RULE
         style = image_style_metadata(self.image_style)
@@ -459,6 +475,16 @@ class GeminiVisualAssetService:
 
 
 
+def _portrait_description(
+    appearance: str, *, gender: Any = "", height: Any = "", weight: Any = "", pronouns: Any = "",
+) -> str:
+    traits = (
+        ("Gender", gender), ("Height", height), ("Weight", weight), ("Pronouns", pronouns),
+    )
+    lines = [f"{label}: {clean}" for label, value in traits if (clean := str(value or "").strip())]
+    return "\n".join(filter(None, (appearance, *lines)))
+
+
 def build_visual_asset_requests(
     repository: VisualAssetRepository,
     *,
@@ -477,6 +503,18 @@ def build_visual_asset_requests(
     player_name = str(repository.get_setting("player_name", "Player Character") or "").strip()
     player_appearance = str(repository.get_setting("player.appearance", "") or "").strip()
     if player_name and (player_appearance or include_player_without_appearance):
+        measurements = normalize_character_measurements({
+            field: repository.get_setting(f"player.{field}") for field in ("height_cm", "weight_lb")
+        })
+        height = measurements["height_cm"]
+        weight = measurements["weight_lb"]
+        description = _portrait_description(
+            player_appearance,
+            gender=repository.get_setting("player.gender_identity", ""),
+            height=f"{height:g} cm" if height is not None else "",
+            weight=f"{weight:g} lb" if weight is not None else "",
+            pronouns=repository.get_setting("player.pronouns", ""),
+        )
         player_id = str(
             getattr(repository, "get_player_id", lambda: "")() or ""
         ).strip() or str(
@@ -487,7 +525,7 @@ def build_visual_asset_requests(
                 subject_type="player",
                 subject_key=player_id,
                 display_name=player_name,
-                description=player_appearance,
+                description=description,
                 world_context=world_context,
                 message_ids=(opening_story_message_id,) if opening_story_message_id else (),
                 image_style=image_style,
@@ -568,9 +606,10 @@ def build_visual_asset_requests(
     for npc in repository.list_player_visible_npcs(limit=500):
         npc_id = str(npc.get("npc_id") or npc.get("id") or "").strip().casefold()
         display_name = str(npc.get("display_name", "Unknown NPC") or "").strip()
-        description = str(
-            npc.get("description") or npc.get("notes") or ""
-        ).strip()
+        description = _portrait_description(
+            str(npc.get("description") or npc.get("notes") or "").strip(),
+            gender=npc.get("gender_identity"), height=npc.get("height"), weight=npc.get("weight"),
+        )
         if not npc_id or not display_name or not description:
             continue
         requests.append(
@@ -633,156 +672,30 @@ def save_relative_image_filename(repository: Any, request: VisualAssetRequest) -
 def find_reusable_visual_asset(
     *,
     images_dir: Path,
-    saves_dir: Path,
     repository: Any,
     request: VisualAssetRequest,
+    saves_dir: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Finds a conservative cross-save match using structured asset metadata.
-
-    Exact entity IDs are preferred, then a high-confidence name/description
-    match may be reused. Genre, art style, subject category, and resolution tier are
-    hard compatibility gates. Filename text and prompt parsing are deliberately
-    excluded from the decision; filenames are only used after a database record
-    has already been selected.
-    """
-
-    genre = adventure_image_genre(repository.get_setting)
-    if not genre or not saves_dir.is_dir():
-        return None
-    genre_keys = reusable_image_genre_keys(genre)
-    genre_parameters = ", ".join("?" for _ in genre_keys)
-
-    target_description = " ".join(request.description.split()).casefold()
-    target_name = " ".join(request.display_name.split()).casefold()
-    target_basic_name = _normalized_basic_name(
-        request.basic_name,
-        fallback=request.display_name,
-    )
-    target_style = normalize_image_style(request.image_style)
-    target_resolution = request.image_size
-    current_db = Path(repository.db_path).resolve()
-    best: dict[str, Any] | None = None
-
-    for candidate_db in saves_dir.rglob("adventure.db"):
-        try:
-            if candidate_db.resolve() == current_db:
-                continue
-            connection = sqlite3.connect(candidate_db)
-            try:
-                connection.row_factory = sqlite3.Row
-                rows = connection.execute(
-                    f"""
-                    SELECT asset_id, display_name, visual_description, basic_name, filename
-                    FROM visual_assets
-                    WHERE subject_type = ? AND status = 'ready' AND image_genre IN ({genre_parameters})
-                      AND image_style = ? AND resolution_tier = ?
-                    """,
-                    (request.subject_type.casefold(), *genre_keys, target_style, target_resolution),
-                ).fetchall()
-            finally:
-                connection.close()
-        except (OSError, sqlite3.Error):
-            LOGGER.debug("Skipped unreadable visual-asset database %s.", candidate_db)
-            continue
-
-        for row in rows:
-            candidate_name = " ".join(
-                str(row["display_name"] or "").split()
-            ).casefold()
-            candidate_description = " ".join(
-                str(row["visual_description"] or "").split()
-            ).casefold()
-            candidate_basic_name = _normalized_basic_name(
-                row["basic_name"],
-                fallback=str(row["display_name"] or ""),
-            )
-            if not candidate_name or not candidate_description:
-                continue
-            stored_filename = Path(str(row["filename"] or ""))
-            if (
-                stored_filename.is_absolute()
-                or ".." in stored_filename.parts
-                or stored_filename.suffix.casefold() != ".png"
-            ):
-                continue
-            source_path = (images_dir / stored_filename).resolve()
-            if not source_path.is_relative_to(images_dir.resolve()):
-                continue
-            dimensions = _image_dimensions_for_resolution(
-                source_path,
-                minimum_longest_edge=request.maximum_pixels,
-            )
-            if dimensions is None:
-                continue
-
-            if str(row["asset_id"] or "") == request.asset_id:
-                return {
-                    "source_path": source_path,
-                    "display_name": str(row["display_name"] or ""),
-                    "width": dimensions[0],
-                    "height": dimensions[1],
-                    "score": 100.0,
-                }
-
-            name_score = token_set_ratio(target_name, candidate_name)
-            basic_name_score = token_set_ratio(target_basic_name, candidate_basic_name)
-            description_score = token_set_ratio(target_description, candidate_description)
-            basic_identity_match = basic_name_score >= 92 and description_score >= 40
-            relaxed_name_match = name_score >= 75 and description_score >= 50
-            if not (basic_identity_match or relaxed_name_match):
-                continue
-
-            score = (
-                (basic_name_score * 0.45) + (description_score * 0.55)
-                if basic_identity_match
-                else (name_score * 0.65) + (description_score * 0.35)
-            )
-            if best is None or score > float(best["score"]):
-                best = {
-                    "source_path": source_path,
-                    "display_name": str(row["display_name"] or ""),
-                    "width": dimensions[0],
-                    "height": dimensions[1],
-                    "score": score,
-                }
-
-    return best
+    """Find an exact local match in the shared catalog. Save databases are not searched."""
+    return find_image_library_matches(
+        images_dir, adventure_image_genre(repository.get_setting),
+        str(repository.db_path.resolve()), [request],
+    ).get(request.asset_id)
 
 
 def find_reusable_inventory_asset(
     *,
     images_dir: Path,
-    saves_dir: Path,
     repository: Any,
     request: VisualAssetRequest,
+    saves_dir: Path | None = None,
 ) -> dict[str, Any] | None:
     """Compatibility alias for callers using the former inventory-only name."""
-
     return find_reusable_visual_asset(
         images_dir=images_dir,
-        saves_dir=saves_dir,
         repository=repository,
         request=request,
     )
-
-
-def _image_dimensions_for_resolution(
-    path: Path,
-    *,
-    minimum_longest_edge: int,
-) -> tuple[int, int] | None:
-    """Returns dimensions for a reusable PNG when it meets the requested tier."""
-
-    try:
-        with Image.open(path) as image:
-            dimensions = (int(image.width), int(image.height))
-            return (
-                dimensions
-                if max(dimensions) >= max(64, int(minimum_longest_edge))
-                else None
-            )
-    except (OSError, ValueError):
-        return None
 
 
 def _item_visual_description(
@@ -956,7 +869,7 @@ def _remove_asset_background(image: Image.Image, *, required: bool) -> Image.Ima
 
     Validate the border before keying. A manual import needs stronger evidence
     of a reserved matte and falls back to the original image when uncertain.
-    The key is also removed inside subject holes, and soft edges are unmatted.
+    Key the exterior and feather its fringe. Enclosed colors remain opaque.
     """
 
     if image.mode == "RGBA" and image.getchannel("A").getextrema()[0] < 255:
@@ -1000,35 +913,39 @@ def _remove_asset_background(image: Image.Image, *, required: bool) -> Image.Ima
             or sum(counts[96:]) < pixel_count * 0.01
         ):
             return image
-    alpha = distance.point(lambda value: max(0, min(255, (value - 32) * 255 // 64)))
-    # Spill can be much darker than the pure key and survive the distance test.
-    # Restrict stronger keying to three pixels around the cutout (including
-    # holes), so purple materials farther inside the subject retain their color.
-    edge = alpha.point(lambda value: 255 if value < 255 else 0).filter(ImageFilter.MaxFilter(7))
-    for index, ((r, g, b), near_edge) in enumerate(zip(rgb.getdata(), edge.getdata())):
-        dominance = min(r, b) - g
-        if near_edge and dominance > 0:
-            position = (index % image.width, index // image.width)
-            # A 16-level bias toward transparency removes near-key residue.
-            coverage = max(0, (239 - dominance) * 255 // 239)
-            alpha.putpixel(position, min(alpha.getpixel(position), coverage))
+    # Padding lets one flood fill reach the matte from all four borders.
+    matte_tolerance = 56 if required else 32
+    fringe_tolerance = matte_tolerance + 56
+    padded = Image.new("L", (image.width + 2, image.height + 2), 255)
+    padded.paste(distance.point(lambda value: 255 if value <= matte_tolerance else 0), (1, 1))
+    ImageDraw.floodfill(padded, (0, 0), 128)
+    exterior = padded.crop((1, 1, image.width + 1, image.height + 1)).point(
+        lambda value: 255 if value == 128 else 0
+    )
+    fringe = ImageChops.subtract(exterior.filter(ImageFilter.MaxFilter(5)), exterior)
+    feathered_alpha = distance.point(lambda value: max(
+        0, min(255, (value - matte_tolerance) * 255 // (fringe_tolerance - matte_tolerance))
+    ))
+    alpha = ImageChops.invert(exterior)
+    alpha.paste(feathered_alpha, mask=fringe)
     if alpha.getextrema()[1] == 0:
         if not required:
             return image
         raise ValueError("The generated image contains only background; generate it again.")
     rgba = image.convert("RGBA")
     rgba.putalpha(alpha)
-    rgba.paste((0, 0, 0, 0), mask=alpha.point(lambda value: 255 if value == 0 else 0))
-    for index, ((r, g, b), opacity, near_edge) in enumerate(zip(rgb.getdata(), alpha.getdata(), edge.getdata())):
+    transparent = alpha.point(lambda value: 255 if value == 0 else 0)
+    rgba.paste((0, 0, 0, 0), mask=transparent)
+    # Recover the edge color after removing its share of the magenta matte.
+    for index, opacity in enumerate(alpha.getdata()):
         if 0 < opacity < 255:
-            # Undo compositing against RGB(255, 0, 255) at softened edges.
-            r = max(0, min(255, round((r * 255 - 255 * (255 - opacity)) / opacity)))
+            position = (index % image.width, index // image.width)
+            r, g, b = rgb.getpixel(position)
+            matte = 255 - opacity
+            r = max(0, min(255, round((r - matte) * 255 / opacity)))
             g = min(255, round(g * 255 / opacity))
-            b = max(0, min(255, round((b * 255 - 255 * (255 - opacity)) / opacity)))
-            if near_edge:
-                spill = max(0, min(r, b) - g)
-                r, b = r - spill, b - spill
-            rgba.putpixel((index % image.width, index // image.width), (r, g, b, opacity))
+            b = max(0, min(255, round((b - matte) * 255 / opacity)))
+            rgba.putpixel(position, (r, g, b, opacity))
     return rgba
 
 

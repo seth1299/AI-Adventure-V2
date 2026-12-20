@@ -5,6 +5,7 @@ Examples:
     python benchmark_report.py --since 2026-10-01
     python benchmark_report.py --json --log C:/path/to/gemini_benchmark.jsonl
     python benchmark_report.py --build-id BUILD_ID --session-id SESSION_ID
+    python benchmark_report.py --tts-only
 
 Cost fields are estimates at the standard Gemini API rates stored with each
 operation. Unknown rates and operations with missing usage are reported as
@@ -28,6 +29,7 @@ from ai_adventure.app.app_paths import AppPaths
 def read_records(
     path: Path, since: date | None = None, *,
     build_id: str | None = None, session_id: str | None = None,
+    tts_only: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Read valid operation rows matching any supplied report filters."""
     records: list[dict[str, Any]] = []
@@ -59,6 +61,8 @@ def read_records(
             if build_id is not None and record.get("build_id") != build_id:
                 continue
             if session_id is not None and record.get("session_id") != session_id:
+                continue
+            if tts_only and record.get("operation") != "_generate_tts_chunk":
                 continue
             records.append(record)
     return records, malformed
@@ -159,6 +163,9 @@ def build_report(records: list[dict[str, Any]], *, since: date | None = None,
             model = str(attempt.get("model") or "unknown")
             row = model_totals[model]
             row["request_count"] += 1
+            audio_tokens = attempt.get("audio_output_token_count")
+            if type(audio_tokens) is int:
+                row["audio_output_tokens"] = row.get("audio_output_tokens", 0) + audio_tokens
             for source_key, target_key in (
                 ("prompt_token_count", "prompt_tokens"),
                 ("candidates_token_count", "candidate_tokens"),
@@ -225,6 +232,7 @@ def main() -> int:
     parser.add_argument("--since", type=date.fromisoformat, help="Include UTC records on/after YYYY-MM-DD.")
     parser.add_argument("--build-id", help="Include only records with this build ID.")
     parser.add_argument("--session-id", help="Include only records with this session ID.")
+    parser.add_argument("--tts-only", action="store_true", help="Compare Gemini speech generation models only.")
     parser.add_argument("--log", type=Path, default=AppPaths.create().benchmark_log_file,
                         help="Path to gemini_benchmark.jsonl.")
     parser.add_argument("--json", action="store_true", help="Print the complete report as JSON.")
@@ -232,6 +240,8 @@ def main() -> int:
     filters = {key: value for key, value in (
         ("build_id", args.build_id), ("session_id", args.session_id),
     ) if value is not None}
+    if args.tts_only:
+        filters["tts_only"] = True
     records, malformed = read_records(args.log, args.since, **filters)
     report = build_report(records, since=args.since, malformed_records=malformed)
     if filters:
@@ -256,6 +266,15 @@ def main() -> int:
     print(f"Token totals: {json.dumps(report['total_tokens'], sort_keys=True)}")
     print("Models:")
     for model, stats in report["model_breakdown"].items():
+        if args.tts_only:
+            known = stats["known_cost_request_count"]
+            average = stats["estimated_cost_usd"] / known if known else None
+            print(f"  {model}: {stats['request_count']} chunks, {stats['prompt_tokens']} known input tokens, "
+                  f"{stats.get('audio_output_tokens', 0)} known audio tokens, "
+                  f"{stats['estimated_cost_usd']:.10f} USD known estimate, "
+                  f"{_display(round(average, 10) if average is not None else None, ' USD')} per priced chunk "
+                  f"({stats['unknown_cost_request_count']} unpriced)")
+            continue
         print(f"  {model}: {stats['request_count']} requests, {stats['prompt_tokens']} input tokens, "
               f"{stats['candidate_tokens']} candidate tokens, {stats['thought_tokens']} thought tokens, "
               f"{stats['estimated_cost_usd']:.10f} USD known estimate")

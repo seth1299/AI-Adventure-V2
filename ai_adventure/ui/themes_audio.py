@@ -25,6 +25,7 @@ from ai_adventure.app.user_settings import (
 )
 from ai_adventure.application.audio_preferences_service import AudioPreferencesService
 from ai_adventure.application.save_game_service import SaveGameService
+from ai_adventure.audio.narration_cache import NarrationCache
 from ai_adventure.audio.pronunciation import apply_pronunciation_map
 from ai_adventure.audio.tts_settings import (
     read_tts_audio_settings,
@@ -84,8 +85,25 @@ class NarrationPlayerProtocol(Protocol):
     def set_voice(self, voice: str | None) -> None: ...
     def set_speed(self, speed: float | int | None) -> None: ...
     def set_speaker_preferences(self, audio: dict[str, Any]) -> None: ...
-    def play_sample(self, *, voice: str | None = None, volume: float | int | None = None, speed: float | int | None = None, text: str | None = None, sound_effect_cues: list[dict[str, str]] | None = None, speaker_cues: list[dict[str, str]] | None = None, tts_text_transform: Callable[[str], str] | None = None, on_sound_effect: Callable[[str], None] | None = None) -> bool: ...
-    def narrate(self, text: str, *, voice: str | None = None, sound_effect_cues: list[dict[str, str]] | None = None, speaker_cues: list[dict[str, str]] | None = None, tts_text_transform: Callable[[str], str] | None = None, on_chunk_start: Callable[[str], None] | None = None, on_sound_effect: Callable[[str], None] | None = None, on_complete: Callable[[], None] | None = None) -> bool: ...
+    def play_sample(
+        self, *, voice: str | None = None, volume: float | int | None = None,
+        speed: float | int | None = None, text: str | None = None,
+        sound_effect_cues: list[dict[str, str]] | None = None,
+        speaker_cues: list[dict[str, str]] | None = None,
+        tts_text_transform: Callable[[str], str] | None = None,
+        on_sound_effect: Callable[[str], None] | None = None,
+        tts_engine: str | None = None, recording: NarrationCache | None = None,
+    ) -> bool: ...
+    def narrate(
+        self, text: str, *, voice: str | None = None,
+        sound_effect_cues: list[dict[str, str]] | None = None,
+        speaker_cues: list[dict[str, str]] | None = None,
+        tts_text_transform: Callable[[str], str] | None = None,
+        on_chunk_start: Callable[[str], None] | None = None,
+        on_sound_effect: Callable[[str], None] | None = None,
+        on_complete: Callable[[], None] | None = None,
+        recording: NarrationCache | None = None,
+    ) -> bool: ...
     def stop(self) -> None: ...
     def get_available_voices(self) -> dict[str, str]: ...
 
@@ -231,7 +249,9 @@ def _create_narration_player(app_paths: AppPaths) -> NarrationPlayerProtocol | N
             model_path=app_paths.kokoro_model_path,
             voices_path=app_paths.kokoro_voices_path,
             output_directory=app_paths.tts_output_dir,
-        )
+            gemini_api_key_path=app_paths.gemini_api_key_path,
+        ),
+        voice_preview_cache=app_paths.tts_output_dir / "voice_previews_v1",
     )
 
 
@@ -741,16 +761,19 @@ def _invoke_sample_voice_callback(
     voice: str,
     volume: int,
     speed: int,
-    *, text: str | None = None,
+    *, text: str | None = None, tts_engine: str | None = None,
 ) -> bool:
     """Calls a sample-voice callback with its complete voice settings."""
 
     if callback is None:
         return False
 
+    kwargs = {}
     if text is not None:
-        return bool(callback(voice, volume, speed, text=text))
-    return bool(callback(voice, volume, speed))
+        kwargs["text"] = text
+    if tts_engine is not None:
+        kwargs["tts_engine"] = tts_engine
+    return bool(callback(voice, volume, speed, **kwargs))
 
 
 def _narrator_voice_options(narration_player: Any | None = None) -> dict[str, str]:

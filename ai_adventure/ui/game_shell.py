@@ -1162,9 +1162,9 @@ class GameShell(QWidget):
         voice: str,
         volume: int,
         speed: int = DEFAULT_TTS_SPEED_PERCENT,
-        *, text: str | None = None,
+        *, text: str | None = None, tts_engine: str | None = None,
     ) -> bool:
-        """Plays a local narrator voice sample."""
+        """Plays a narrator voice sample."""
 
         if self.narration_player is None or not hasattr(self.narration_player, "play_sample"):
             return False
@@ -1175,6 +1175,7 @@ class GameShell(QWidget):
                 volume=volume,
                 speed=speed,
                 text=text,
+                **({"tts_engine": tts_engine} if tts_engine is not None else {}),
             )
         )
 

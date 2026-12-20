@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 
+from ai_adventure.audio.tts_settings import LOCAL_TTS_ENGINE
 from ai_adventure.text_sanitization import EnglishTextNormalization
 
 
@@ -12,6 +13,7 @@ class TTSSynthesisMetrics:
     backend: str | None = None
     model: str | None = None
     language: str | None = None
+    voice: str | None = None
     prepared_characters: int | None = None
     audio_ms: float | None = None
     initialization_ms: float | None = None
@@ -29,3 +31,4 @@ class TTSRequest:
     speed: float = 1.0
     language: str = "en-us"
     metrics: TTSSynthesisMetrics | None = field(default=None, repr=False, compare=False)
+    engine: str = LOCAL_TTS_ENGINE

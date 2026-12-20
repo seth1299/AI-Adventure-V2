@@ -344,6 +344,7 @@ def normalize_new_game_setup(raw_setup: Any) -> dict[str, Any]:
             "name": _clean_text(character.get("name")) or "Player Name",
             "name_pronunciation": raw_character_name_pronunciation,
             "pronouns": normalize_character_pronouns(character.get("pronouns")),
+            "gender_identity": _clean_text(character.get("gender_identity")),
             "species": resolve_character_species(character.get("species"), world_species),
             "age": normalize_character_age(character.get("age")),
             **normalize_character_measurements(character),
@@ -658,6 +659,8 @@ def build_new_game_setup_packet(
                 "Create a single durable identity per starting NPC, with a concrete "
                 "observable physical appearance suitable for a consistent portrait. "
                 "Avoid using only occupation or personality as their public_description. "
+                "Record player-visible height and weight separately when known or reasonably "
+                "estimable, with units for numeric values. "
                 "Use top-level starting_npcs for setup.starting_npcs rows that "
                 "should be durable. The number of starting_npcs entries can be zero, "
                 "one, or many; choose the "

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+from ai_adventure.audio.narration_cache import NarrationCache
+from ai_adventure.audio.tts_settings import GEMINI_TTS_MODELS, normalize_tts_engine
 from ai_adventure.container_flow import ContainerFlowError
 from ai_adventure.suggested_actions import compose_action_prompt
 from ai_adventure.survival import SURVIVAL_METERS
@@ -723,7 +725,7 @@ class StoryScreen(RepositoryBackedWidget):
         read_aloud_button.setVisible(narration_enabled)
         read_aloud_button.setEnabled(narration_enabled)
         read_aloud_button.setToolTip(
-            "Play this bubble with its saved narrator or character voice. No AI request is sent."
+            "Read this message aloud. Gemini replays a saved recording when available."
             if narration_enabled
             else "Local narrator playback is unavailable in this build."
         )
@@ -1094,7 +1096,7 @@ class StoryScreen(RepositoryBackedWidget):
         sound_effect_cues: list[dict[str, str]] | None = None,
         speaker_cues: list[dict[str, str]] | None = None,
     ) -> bool:
-        """Replays one saved passage and its sound cues without contacting Gemini."""
+        """Read a passage or replay its saved Gemini message recording."""
 
         if self.narration_player is None:
             return False
@@ -1119,8 +1121,12 @@ class StoryScreen(RepositoryBackedWidget):
         playback_speaker_cues = [
             cue for cue in (speaker_cues or []) if isinstance(cue, dict)
         ]
+        recording = None
+        use_gemini = repository is not None and normalize_tts_engine(
+            repository.get_setting("audio.tts_engine", "")
+        ) in GEMINI_TTS_MODELS
         if (
-            narration_text is None
+            (narration_text is None or use_gemini)
             and repository is not None
             and history_entry_id >= 0
         ):
@@ -1132,6 +1138,10 @@ class StoryScreen(RepositoryBackedWidget):
                 None,
             )
             if history_entry is not None:
+                if use_gemini:
+                    recording = NarrationCache(
+                        repository.db_path, str(history_entry.get("message_id") or ""), history_entry_id
+                    )
                 playback_text = str(history_entry.get("content", text))
                 raw_cues = history_entry.get("sound_effect_cues", [])
                 if isinstance(raw_cues, list):
@@ -1158,6 +1168,7 @@ class StoryScreen(RepositoryBackedWidget):
                     if self.sound_manager is not None
                     else None
                 ),
+                **({"recording": recording} if recording is not None else {}),
             )
         )
 
@@ -1302,10 +1313,14 @@ class StoryScreen(RepositoryBackedWidget):
         self.suggested_actions_box.setVisible(visible)
         if not visible:
             return
+        style = repository.get_setting("ai.narration_style", "second_person_limited")
+        player_name = repository.get_setting("player_name", "")
         for index, action in enumerate(actions[:4]):
             button = QPushButton(str(action["label"]))
             button.setObjectName("suggestedActionButton")
-            button.setToolTip(str(action["prompt"]))
+            button.setToolTip(compose_action_prompt(
+                action["prompt"], style=style, player_name=player_name, fallback_label=action["label"],
+            ))
             button.setEnabled(not self._waiting_for_gm and self._revealing_story_id is None)
             button.clicked.connect(lambda _checked=False, entry_id=entry["id"], prompt=action["prompt"]:
                                    self._compose_suggested_action(entry_id, prompt))
@@ -1320,11 +1335,14 @@ class StoryScreen(RepositoryBackedWidget):
         latest = repository.list_history(limit=1, kinds=self.CONVERSATION_TURN_KINDS)
         if not latest or latest[0]["id"] != entry_id or latest[0].get("hidden"):
             return
-        if not any(action["prompt"] == prompt for action in latest[0].get("suggested_actions", [])):
+        action = next((action for action in latest[0].get("suggested_actions", [])
+                       if action["prompt"] == prompt), None)
+        if action is None:
             return
         command = compose_action_prompt(prompt,
             style=repository.get_setting("ai.narration_style", "second_person_limited"),
-            player_name=repository.get_setting("player_name", ""))
+            player_name=repository.get_setting("player_name", ""),
+            fallback_label=action["label"])
         self.action_combo.setCurrentIndex(self.action_combo.findData("do"))
         self.player_input.setText(command)
         self.player_input.setCursorPosition(len(command))
@@ -1664,7 +1682,6 @@ class StoryScreen(RepositoryBackedWidget):
         except Exception:
             self._handle_persistence_failure()
             return
-        speaker_cues = commit_result.speaker_cues
         if commit_result.event_results:
             event_results = commit_result.event_results
             applied_count = sum(
@@ -1694,9 +1711,10 @@ class StoryScreen(RepositoryBackedWidget):
 
         if not is_out_of_game and latest_story is not None and self._reveal_story_with_narration(
             int(latest_story["id"]),
-            result.narrative_text,
-            result.sound_effect_cues,
-            speaker_cues,
+            str(latest_story.get("content", "")),
+            latest_story.get("sound_effect_cues", []),
+            latest_story.get("speaker_cues", []),
+            message_id=str(latest_story.get("message_id") or ""),
         ):
             return
 
@@ -1913,13 +1931,15 @@ class StoryScreen(RepositoryBackedWidget):
                 content = str(entry.get("content", ""))
                 sound_effect_cues = entry.get("sound_effect_cues", [])
                 speaker_cues = entry.get("speaker_cues", [])
+                story_id = _safe_int(entry.get("id"), -1)
+                message_id = str(entry.get("message_id") or "")
                 if reveal_progressively:
-                    story_id = _safe_int(entry.get("id"), -1)
                     if story_id >= 0 and self._reveal_story_with_narration(
                         story_id,
                         content,
                         sound_effect_cues,
                         speaker_cues,
+                        message_id=message_id,
                     ):
                         return True
                 self.refresh()
@@ -1927,6 +1947,7 @@ class StoryScreen(RepositoryBackedWidget):
                     content,
                     sound_effect_cues=sound_effect_cues,
                     speaker_cues=speaker_cues,
+                    recording=self._story_recording(story_id, message_id),
                 )
         return False
 
@@ -1937,6 +1958,7 @@ class StoryScreen(RepositoryBackedWidget):
         story_id: int | None = None,
         sound_effect_cues: list[dict[str, str]] | None = None,
         speaker_cues: list[dict[str, str]] | None = None,
+        recording: NarrationCache | None = None,
     ) -> bool:
         """Sends text to the narration player if available."""
 
@@ -1959,13 +1981,13 @@ class StoryScreen(RepositoryBackedWidget):
             else None
         )
 
-        if story_id is None:
-            return self.narration_player.narrate(
-                text,
-                sound_effect_cues=sound_effect_cues,
-                speaker_cues=speaker_cues,
-                tts_text_transform=tts_text_transform,
-                on_sound_effect=on_sound_effect,
+        playback_options = {}
+        if recording is not None:
+            playback_options["recording"] = recording
+        if story_id is not None:
+            playback_options.update(
+                on_chunk_start=lambda chunk: self._narration_chunk_ready.emit(story_id, chunk),
+                on_complete=lambda: self._narration_complete.emit(story_id),
             )
 
         return self.narration_player.narrate(
@@ -1973,13 +1995,17 @@ class StoryScreen(RepositoryBackedWidget):
             sound_effect_cues=sound_effect_cues,
             speaker_cues=speaker_cues,
             tts_text_transform=tts_text_transform,
-            on_chunk_start=lambda chunk: self._narration_chunk_ready.emit(
-                story_id,
-                chunk,
-            ),
             on_sound_effect=on_sound_effect,
-            on_complete=lambda: self._narration_complete.emit(story_id),
+            **playback_options,
         )
+
+    def _story_recording(self, story_id: int, message_id: str) -> NarrationCache | None:
+        repository = self.repository()
+        if repository is None or story_id < 0 or normalize_tts_engine(
+            repository.get_setting("audio.tts_engine", "")
+        ) not in GEMINI_TTS_MODELS:
+            return None
+        return NarrationCache(repository.db_path, message_id, story_id)
 
     def _reveal_story_with_narration(
         self,
@@ -1987,6 +2013,8 @@ class StoryScreen(RepositoryBackedWidget):
         text: str,
         sound_effect_cues: list[dict[str, str]] | None = None,
         speaker_cues: list[dict[str, str]] | None = None,
+        *,
+        message_id: str = "",
     ) -> bool:
         """Displays the latest story progressively as TTS starts each chunk."""
 
@@ -2001,6 +2029,7 @@ class StoryScreen(RepositoryBackedWidget):
             story_id=story_id,
             sound_effect_cues=sound_effect_cues,
             speaker_cues=speaker_cues,
+            recording=self._story_recording(story_id, message_id),
         ):
             QTimer.singleShot(
                 STORY_REVEAL_STALL_TIMEOUT_MS,

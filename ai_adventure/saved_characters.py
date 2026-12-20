@@ -19,7 +19,7 @@ from ai_adventure.template_images import template_image_bytes
 
 
 CHARACTER_PROFILE_FIELDS = ("name", "name_pronunciation", "pronouns", "appearance", "backstory", "notes")
-CHARACTER_IDENTITY_FIELDS = (*CHARACTER_PROFILE_FIELDS, "species", "age", *CHARACTER_MEASUREMENT_FIELDS)
+CHARACTER_IDENTITY_FIELDS = (*CHARACTER_PROFILE_FIELDS, "gender_identity", "species", "age", *CHARACTER_MEASUREMENT_FIELDS)
 _FORMAT = "ai_adventure_character"
 _VERSION = 1
 _MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -32,9 +32,10 @@ def _profile_fields(character: Any) -> dict[str, Any]:
                                               for field in CHARACTER_PROFILE_FIELDS):
         raise ValueError("The file must contain the Character page's profile fields.")
     profile = {field: character[field] for field in CHARACTER_PROFILE_FIELDS}
-    species = character.get("species")
-    if isinstance(species, str) and species.strip():
-        profile["species"] = species.strip()
+    for field in ("species", "gender_identity"):
+        value = character.get(field)
+        if isinstance(value, str) and value.strip():
+            profile[field] = value.strip()
     if (age := normalize_character_age(character.get("age"))) is not None:
         profile["age"] = age
     measurements = normalize_character_measurements(character)
@@ -194,7 +195,31 @@ class SavedCharacterLibrary:
             raise ValueError("Saved character files must be stored in the library.")
         return path
 
-    def list(self) -> list[SavedCharacter]:
+    def _hidden_marker(self, character_id: str) -> Path:
+        if UUID(character_id).hex != character_id:
+            raise ValueError("Invalid saved character ID.")
+        return self.directory / f".hidden-{character_id}"
+
+    def is_hidden(self, character_id: str) -> bool:
+        return self._hidden_marker(character_id).is_file()
+
+    def set_hidden(self, character_id: str, hidden: bool) -> None:
+        """Store visibility by stable ID without modifying a character file."""
+        marker = self._hidden_marker(character_id)
+        if not hidden:
+            marker.unlink(missing_ok=True)
+            return
+        if character_id not in self._bundled and not self._path(character_id).is_file():
+            raise ValueError("This saved character no longer exists.")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        try:
+            with marker.open("xb"):
+                pass
+        except FileExistsError:
+            if not marker.is_file():
+                raise
+
+    def list(self, *, include_hidden: bool = False) -> list[SavedCharacter]:
         entries = list(self.bundled())
         for path in self.directory.glob("*.character.json"):
             character_id = path.name.removesuffix(".character.json")
@@ -205,7 +230,8 @@ class SavedCharacterLibrary:
                     entries.append(entry)
             except (OSError, ValueError):
                 LOGGER.warning("Could not read saved character %s.", path.name)
-        return sorted(entries, key=lambda entry: (
+        visible = entries if include_hidden else [entry for entry in entries if not self.is_hidden(entry.id)]
+        return sorted(visible, key=lambda entry: (
             entry.bundled, entry.display_name.casefold(),
             -entry.modified_at.timestamp() if entry.modified_at else 0, entry.id,
         ))
@@ -239,6 +265,10 @@ class SavedCharacterLibrary:
         if character_id in self._bundled:
             raise ValueError("Bundled characters cannot be deleted.")
         self._path(character_id).unlink()
+        try:
+            self.set_hidden(character_id, False)
+        except OSError:
+            LOGGER.warning("Could not remove visibility preference for deleted character %s.", character_id)
 
     def resolve(self, name: str, *, character_id: str = "", bundled_only: bool = False) -> SavedCharacter:
         """Resolve an ID or an unambiguous case-insensitive character name."""
@@ -248,7 +278,8 @@ class SavedCharacterLibrary:
                 return entry
         else:
             key = name.strip().casefold()
-            candidates = self.bundled() if bundled_only else self.list()
+            # Hidden profiles remain available to templates that already reference them.
+            candidates = self.bundled() if bundled_only else self.list(include_hidden=True)
             matches = [entry for entry in candidates if entry.display_name.casefold() == key]
             if not matches:
                 matches = [entry for entry in candidates if entry.profile["name"].strip().casefold() == key]

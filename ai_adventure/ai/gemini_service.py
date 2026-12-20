@@ -1274,6 +1274,8 @@ EVENT_RESPONSE_SCHEMA: dict[str, Any] = {
                 "public_description": {"type": "string"},
                 "player_facing_information": {"type": "string"},
                 "gender_identity": {"type": "string"},
+                "height": {"type": "string", "description": "Player-visible height or estimate with units, when known."},
+                "weight": {"type": "string", "description": "Player-visible weight or estimate with units, when known."},
                 "age": {"type": "string"},
                 "species": {"type": "string"},
                 "knowledge_scope": NONEMPTY_STRING_LIST_SCHEMA,
@@ -1399,6 +1401,8 @@ NEW_GAME_NPC_EVENT_RESPONSE_SCHEMA: dict[str, Any] = _event_response_schema(
             "minLength": 1,
             "description": "Player-known gender identity; never leave blank or use Not specified.",
         },
+        "height": {"type": "string", "description": "Player-visible height or estimate with units, when known."},
+        "weight": {"type": "string", "description": "Player-visible weight or estimate with units, when known."},
         "age": {
             "type": "string",
             "minLength": 1,
