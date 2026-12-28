@@ -237,11 +237,24 @@ class _VisualAssetCoordinator(QObject):
             if target_path.is_file():
                 return False
             target_path.parent.mkdir(parents=True, exist_ok=True)
-            with reusable["source_path"].open("rb") as source, NamedTemporaryFile(dir=target_path.parent, delete=False) as output:
+            width, height = reusable["width"], reusable["height"]
+            with NamedTemporaryFile(dir=target_path.parent, delete=False) as output:
                 temporary_path = Path(output.name)
-                shutil.copyfileobj(source, output)
+            if request.uses_transparent_background:
+                # Older generated cutouts can carry residual matte even when
+                # they already have alpha. Clean the new save's copy on reuse.
+                data = reusable["source_path"].read_bytes()
+                try:
+                    width, height = save_scaled_png(
+                        data, temporary_path, max_pixels=max(width, height),
+                        allow_upscale=False, remove_icon_background=True,
+                    )
+                except ValueError:
+                    temporary_path.write_bytes(data)
+            else:
+                shutil.copyfile(reusable["source_path"], temporary_path)
             temporary_path.replace(target_path)
-            repository.set_visual_asset_status(request.asset_id, "ready", width=reusable["width"], height=reusable["height"])
+            repository.set_visual_asset_status(request.asset_id, "ready", width=width, height=height)
             LOGGER.info("Reused visual asset %s (score %.1f).", request.filename, reusable["score"])
             return True
         except OSError as error:

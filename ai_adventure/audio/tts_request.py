@@ -1,5 +1,6 @@
 """Synthesis request shared by narration and TTS backends."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ai_adventure.audio.tts_settings import LOCAL_TTS_ENGINE
@@ -32,3 +33,4 @@ class TTSRequest:
     language: str = "en-us"
     metrics: TTSSynthesisMetrics | None = field(default=None, repr=False, compare=False)
     engine: str = LOCAL_TTS_ENGINE
+    is_cancelled: Callable[[], bool] | None = field(default=None, repr=False, compare=False)

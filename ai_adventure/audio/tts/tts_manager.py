@@ -7,6 +7,7 @@ import tempfile
 import time
 import uuid
 from abc import ABC, abstractmethod
+from concurrent.futures import CancelledError
 import importlib
 from pathlib import Path
 from collections.abc import Callable
@@ -410,6 +411,8 @@ class TTSManager:
                 metrics.backend = engine.backend
                 metrics.model = engine.model
             return engine.synthesize_to_file(request)
+        except CancelledError:
+            return None
         except Exception as error:
             if metrics is not None:
                 metrics.failure_reason = metrics.failure_reason or "engine_error"

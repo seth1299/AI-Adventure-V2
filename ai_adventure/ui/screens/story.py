@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from ai_adventure.audio.gemini_tts_pacing import GEMINI_TTS_PACER
 from ai_adventure.audio.narration_cache import NarrationCache
 from ai_adventure.audio.tts_settings import GEMINI_TTS_MODELS, normalize_tts_engine
 from ai_adventure.container_flow import ContainerFlowError
@@ -29,6 +30,8 @@ class StoryScreen(RepositoryBackedWidget):
     HISTORY_PAGE_SIZE = 50
     CONVERSATION_TURN_KINDS = ("player", "player_oog", "story", "story_oog")
     CONVERSATION_KINDS = (*CONVERSATION_TURN_KINDS, "crafting_update")
+    READ_ALOUD_TOOLTIP = "Read this message aloud. Gemini replays a saved recording when available."
+    READ_ALOUD_COOLDOWN_TOOLTIP = "Gemini TTS is rate limited. Audio generation will resume automatically."
     LOCATION_IMAGE_PINNED_SETTING = "ui.location_image_pinned"
     LOCATION_IMAGE_MODE_SETTING = "ui.location_image_mode"
 
@@ -45,6 +48,13 @@ class StoryScreen(RepositoryBackedWidget):
 
         self.sound_manager = sound_manager
         self.narration_player = narration_player
+        self._read_aloud_engine = normalize_tts_engine(None)
+        self._read_aloud_cooling_down = False
+        self._read_aloud_cooldown_timer = QTimer(self)
+        self._read_aloud_cooldown_timer.setInterval(250)
+        self._read_aloud_cooldown_timer.timeout.connect(self._sync_read_aloud_cooldown)
+        if narration_player is not None:
+            self._read_aloud_cooldown_timer.start()
         self.api_key_path = (
             Path(api_key_path).expanduser().resolve()
             if api_key_path is not None
@@ -484,6 +494,9 @@ class StoryScreen(RepositoryBackedWidget):
             repository is None
             or bool(repository.get_setting("audio.narrator_enabled", True))
         )
+        self._read_aloud_engine = normalize_tts_engine(
+            repository.get_setting("audio.tts_engine", "") if repository is not None else None
+        )
         self._progressive_story_message = None
         latest_ai_entry = self._latest_ai_message_entry()
         latest_ai_history_id = _safe_int(
@@ -722,18 +735,17 @@ class StoryScreen(RepositoryBackedWidget):
             or bool(repository.get_setting("audio.narrator_enabled", True))
         )
         read_aloud_button = QPushButton("Read Aloud", bubble)
+        read_aloud_button.setObjectName("conversationReadAloud")
         read_aloud_button.setVisible(narration_enabled)
-        read_aloud_button.setEnabled(narration_enabled)
-        read_aloud_button.setToolTip(
-            "Read this message aloud. Gemini replays a saved recording when available."
-            if narration_enabled
-            else "Local narrator playback is unavailable in this build."
-        )
+        read_aloud_button.setEnabled(narration_enabled and not self._read_aloud_cooling_down)
+        read_aloud_button.setToolTip(self.READ_ALOUD_COOLDOWN_TOOLTIP if self._read_aloud_cooling_down
+                                    else self.READ_ALOUD_TOOLTIP)
         read_aloud_button.setStyleSheet(
             "QPushButton { background-color: rgba(255, 255, 255, 28); "
             "color: white; border: 1px solid rgba(255, 255, 255, 70); "
             "border-radius: 7px; padding: 3px 9px; font-size: 11px; } "
             "QPushButton:hover { background-color: rgba(255, 255, 255, 48); }"
+            "QPushButton:disabled { color: rgba(255, 255, 255, 112); }"
         )
         def read_message_aloud(*_args: Any) -> None:
             self._read_conversation_message_aloud(
@@ -1087,6 +1099,17 @@ class StoryScreen(RepositoryBackedWidget):
             f"{location_key}:{image_path}" if ready else None
         )
 
+    def _sync_read_aloud_cooldown(self) -> None:
+        cooling_down = GEMINI_TTS_PACER.cooldown_remaining(self._read_aloud_engine) > 0
+        if cooling_down != self._read_aloud_cooling_down:
+            self._read_aloud_cooling_down = cooling_down
+            for button in self.conversation_contents.findChildren(QPushButton, "conversationReadAloud"):
+                button.setEnabled(not cooling_down)
+                button.setToolTip(self.READ_ALOUD_COOLDOWN_TOOLTIP if cooling_down else self.READ_ALOUD_TOOLTIP)
+        if cooling_down and self._revealing_story_id is not None:
+            # Show saved text immediately without cancelling the pending audio.
+            self._complete_revealed_story(self._revealing_story_id)
+
     def _read_conversation_message_aloud(
         self,
         text: str,
@@ -1102,6 +1125,11 @@ class StoryScreen(RepositoryBackedWidget):
             return False
 
         repository = self.repository()
+        engine = normalize_tts_engine(repository.get_setting("audio.tts_engine", "") if repository else None)
+        self._read_aloud_engine = engine
+        if GEMINI_TTS_PACER.cooldown_remaining(engine) > 0:
+            self._sync_read_aloud_cooldown()
+            return False
         if repository is not None:
             _apply_audio_settings_to_managers(
                 repository,
@@ -1122,9 +1150,7 @@ class StoryScreen(RepositoryBackedWidget):
             cue for cue in (speaker_cues or []) if isinstance(cue, dict)
         ]
         recording = None
-        use_gemini = repository is not None and normalize_tts_engine(
-            repository.get_setting("audio.tts_engine", "")
-        ) in GEMINI_TTS_MODELS
+        use_gemini = repository is not None and engine in GEMINI_TTS_MODELS
         if (
             (narration_text is None or use_gemini)
             and repository is not None

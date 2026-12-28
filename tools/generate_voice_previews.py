@@ -6,35 +6,15 @@ import argparse
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import sleep
 
 import soundfile
 
 from ai_adventure.app.api_key_store import read_api_key
-from ai_adventure.audio.tts.tts_manager import KokoroOnnxTTSEngine, TTSEngine
+from ai_adventure.audio.tts.tts_manager import KokoroOnnxTTSEngine
 from ai_adventure.audio.tts_request import TTSRequest
 from ai_adventure.audio.tts_settings import GEMINI_TTS_MODELS, LOCAL_TTS_ENGINE
 from ai_adventure.audio.voice_previews import PREVIEW_DIRECTORY, PREVIEW_TEXT, preview_key
 from ai_adventure.audio.voices import KOKORO_VOICES
-
-
-def synthesize_preview(engine: TTSEngine, voice: str) -> Path:
-    request = TTSRequest(text=PREVIEW_TEXT, voice=voice, speed=1.0)
-    for attempt in range(1, 4):
-        try:
-            return engine.synthesize_to_file(request)
-        except Exception as error:
-            if getattr(error, "status_code", None) != 429 or attempt == 3:
-                raise
-            retry_after = error.response.headers.get("Retry-After", "")
-            delay = int(retry_after) + 1 if retry_after.isdecimal() else 60
-            if delay > 120:
-                raise RuntimeError(
-                    f"{engine.model} asked for a {delay}s pause. Rerun after the limit resets."
-                ) from error
-            print(f"{engine.model} rate limited; retrying {voice} in {delay}s", flush=True)
-            sleep(delay)
-    raise RuntimeError("Preview retry loop ended without an audio file.")
 
 
 def main() -> None:
@@ -73,7 +53,7 @@ def main() -> None:
             target = destination / f"{preview_key(args.engine, voice)}.ogg"
             if target.is_file():
                 continue
-            wav = synthesize_preview(engine, voice)
+            wav = engine.synthesize_to_file(TTSRequest(text=PREVIEW_TEXT, voice=voice, speed=1.0))
             samples, sample_rate = soundfile.read(wav, dtype="float32")
             if not len(samples):
                 raise ValueError(f"Empty preview for {voice}.")

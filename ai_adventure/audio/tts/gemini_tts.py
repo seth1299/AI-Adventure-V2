@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import time
 import wave
 from pathlib import Path
@@ -13,12 +14,16 @@ from ai_adventure.ai.gemini_client import create_gemini_client
 from ai_adventure.ai.request_metrics import measured_operation, record_attempt
 from ai_adventure.app.api_key_store import read_api_key
 from ai_adventure.app.features import is_ai_enabled
+from ai_adventure.audio.gemini_tts_pacing import GEMINI_TTS_PACER, retry_delay_seconds
 from ai_adventure.audio.pronunciation import strip_phoneme_overrides
 from ai_adventure.audio.ssmd import strip_ssmd_markup_for_plain_tts
 from ai_adventure.audio.tts.tts_manager import TTSEngine
 from ai_adventure.audio.tts_request import TTSRequest
 from ai_adventure.audio.tts_settings import GEMINI_TTS_MODELS, gemini_voice_for_local_spec
 from ai_adventure.text_sanitization import sanitize_english_text
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class GeminiTTSEngine(TTSEngine):
@@ -65,23 +70,39 @@ class GeminiTTSEngine(TTSEngine):
                 "type": "speech_metadata",
                 "style": f"Read {pace} than the default pace, targeting {request.speed:.2f} times normal speed.",
             }]
-        return self._generate_tts_chunk(api_key, content, voice, metrics)
+        return self._generate_tts_chunk(api_key, content, voice, metrics, request.is_cancelled)
 
     @measured_operation
-    def _generate_tts_chunk(self, api_key, content, voice, metrics) -> Path:
-        interaction = None
-        started = time.perf_counter()
-        try:
-            with create_gemini_client(api_key, http_options={"timeout": 45_000}) as client:
-                interaction = client.interactions.create(
-                    model=self.model,
-                    input=[{"type": "user_input", "content": [content]}],
-                    response_format={"type": "audio", "mime_type": "audio/wav"},
-                    generation_config={"speech_config": [{"voice": voice}]},
-                    store=False,
-                )
-        finally:
-            record_attempt(label="TTS chunk", model=self.model, attempt=1, started=started, response=interaction)
+    def _generate_tts_chunk(self, api_key, content, voice, metrics, is_cancelled) -> Path:
+        attempt = 0
+        while True:
+            GEMINI_TTS_PACER.wait_for_slot(self.model, is_cancelled)
+            attempt += 1
+            interaction = None
+            details = None
+            started = time.perf_counter()
+            try:
+                with create_gemini_client(api_key, http_options={"timeout": 45_000}) as client:
+                    interaction = client.interactions.create(
+                        model=self.model,
+                        input=[{"type": "user_input", "content": [content]}],
+                        response_format={"type": "audio", "mime_type": "audio/wav"},
+                        generation_config={"speech_config": [{"voice": voice}]},
+                        store=False,
+                    )
+                break
+            except Exception as error:
+                if getattr(error, "status_code", None) != 429:
+                    raise
+                delay = retry_delay_seconds(error, attempt)
+                GEMINI_TTS_PACER.pause(self.model, delay)
+                details = {"http_status": 429, "retry_delay_seconds": delay}
+                LOGGER.info("Gemini TTS rate limited. Retrying the same chunk after %.1f seconds.", delay,
+                            extra={"tts_metrics": {"event": "rate_limit", "model": self.model,
+                                                   "attempt": attempt, **details}})
+            finally:
+                record_attempt(label="TTS chunk", model=self.model, attempt=attempt, started=started,
+                               response=interaction, details=details)
         audio = interaction.output_audio if interaction.status == "completed" else None
         if audio is None or not audio.data:
             if metrics is not None:

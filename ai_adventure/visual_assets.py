@@ -83,8 +83,9 @@ CUTOUT_SUBJECT_TYPES = frozenset({"skill", "inventory", "player", "npc", "bestia
 CUTOUT_BACKGROUND_RULE = (
     "Isolate the subject on a completely flat, uniform pure magenta background "
     "(RGB 255, 0, 255; #FF00FF), reaching every canvas edge outside the silhouette. "
-    "Keep the matte out of the subject, including inside enclosed contours, glass, "
-    "lenses, windows, gemstones, reflections, and highlights. If a clear lens is "
+    "Fill real open gaps, such as the space between an arm and the torso, with the same "
+    "flat matte. Keep it off subject surfaces, including glass, lenses, windows, "
+    "gemstones, reflections, and highlights. If a clear lens is "
     "needed, position it entirely over opaque subject detail. The detail seen through "
     "the lens should retain its own colors, with subtle neutral reflections. "
     "No tile, plaque, backing plate, scenery, floor, gradient, texture, cast shadow, "
@@ -864,15 +865,31 @@ def _visible_world_context(repository: VisualAssetRepository) -> str:
     return "\n".join(parts)
 
 
+def _enclosed_matte(distance: Image.Image, exterior: Image.Image) -> Image.Image:
+    """Find near-uniform key patches even when the subject encloses them."""
+    candidates = ImageChops.subtract(distance.point(lambda d: 255 if d <= 44 else 0), exterior)
+    core = ImageChops.subtract(distance.point(lambda d: 255 if d <= 20 else 0), exterior)
+    seeds = core.filter(ImageFilter.MinFilter(5))
+    if seeds.getbbox() is not None:
+        for index, is_seed in enumerate(seeds.getdata()):
+            if is_seed:
+                position = (index % distance.width, index // distance.width)
+                if candidates.getpixel(position) == 255:
+                    ImageDraw.floodfill(candidates, position, 128)
+    return candidates.point(lambda value: 255 if value == 128 else 0)
+
+
 def _remove_asset_background(image: Image.Image, *, required: bool) -> Image.Image:
-    """Keys a reserved magenta matte into real alpha, retaining existing alpha.
+    """Key the reserved magenta matte, then remove spill near the cutout edges.
 
     Validate the border before keying. A manual import needs stronger evidence
     of a reserved matte and falls back to the original image when uncertain.
-    Key the exterior and feather its fringe. Enclosed colors remain opaque.
+    Generated cutouts also get a pass for near-uniform matte inside open gaps.
     """
 
-    if image.mode == "RGBA" and image.getchannel("A").getextrema()[0] < 255:
+    source_alpha = image.getchannel("A") if image.mode == "RGBA" else None
+    already_keyed = source_alpha is not None and source_alpha.getextrema()[0] < 255
+    if already_keyed and not required:
         return image
     rgb = image if image.mode == "RGB" else image.convert("RGB")
     red, green, blue = rgb.split()
@@ -886,7 +903,7 @@ def _remove_asset_background(image: Image.Image, *, required: bool) -> Image.Ima
         *distance.crop((image.width - 1, 0, image.width, image.height)).getdata(),
     ]
     border_tolerance = 48 if required else 24
-    if sum(value <= border_tolerance for value in border) < len(border) * 0.8:
+    if not already_keyed and sum(value <= border_tolerance for value in border) < len(border) * 0.8:
         if not required:
             return image
         raise ValueError(
@@ -913,21 +930,35 @@ def _remove_asset_background(image: Image.Image, *, required: bool) -> Image.Ima
             or sum(counts[96:]) < pixel_count * 0.01
         ):
             return image
-    # Padding lets one flood fill reach the matte from all four borders.
-    matte_tolerance = 56 if required else 32
-    fringe_tolerance = matte_tolerance + 56
-    padded = Image.new("L", (image.width + 2, image.height + 2), 255)
-    padded.paste(distance.point(lambda value: 255 if value <= matte_tolerance else 0), (1, 1))
-    ImageDraw.floodfill(padded, (0, 0), 128)
-    exterior = padded.crop((1, 1, image.width + 1, image.height + 1)).point(
-        lambda value: 255 if value == 128 else 0
-    )
-    fringe = ImageChops.subtract(exterior.filter(ImageFilter.MaxFilter(5)), exterior)
+    matte_tolerance = 64 if required else 32
+    fringe_tolerance = 132 if required else 88
+    if already_keyed:
+        exterior = source_alpha.point(lambda opacity: 255 if opacity == 0 else 0)
+    else:
+        # Padding lets one flood fill reach the matte from all four borders.
+        padded = Image.new("L", (image.width + 2, image.height + 2), 255)
+        padded.paste(distance.point(lambda value: 255 if value <= matte_tolerance else 0), (1, 1))
+        ImageDraw.floodfill(padded, (0, 0), 128)
+        exterior = padded.crop((1, 1, image.width + 1, image.height + 1)).point(
+            lambda value: 255 if value == 128 else 0
+        )
+
+    matte = ImageChops.lighter(exterior, _enclosed_matte(distance, exterior)) if required else exterior
+    fringe = ImageChops.subtract(matte.filter(ImageFilter.MaxFilter(9 if required else 5)), matte)
+    if required:
+        # Bias the extra cleanup toward pixels with a clear magenta cast. This
+        # keeps natural reds and pinks along the silhouette from losing opacity.
+        dominance = ImageChops.subtract(ImageChops.darker(red, blue), green)
+        fringe = ImageChops.darker(fringe, dominance.point(lambda value: 255 if value >= 28 else 0))
     feathered_alpha = distance.point(lambda value: max(
         0, min(255, (value - matte_tolerance) * 255 // (fringe_tolerance - matte_tolerance))
     ))
-    alpha = ImageChops.invert(exterior)
+    alpha = ImageChops.invert(matte)
     alpha.paste(feathered_alpha, mask=fringe)
+    if source_alpha is not None:
+        alpha = ImageChops.darker(alpha, source_alpha)
+        if ImageChops.difference(alpha, source_alpha).getbbox() is None:
+            return image
     if alpha.getextrema()[1] == 0:
         if not required:
             return image
@@ -937,14 +968,16 @@ def _remove_asset_background(image: Image.Image, *, required: bool) -> Image.Ima
     transparent = alpha.point(lambda value: 255 if value == 0 else 0)
     rgba.paste((0, 0, 0, 0), mask=transparent)
     # Recover the edge color after removing its share of the magenta matte.
-    for index, opacity in enumerate(alpha.getdata()):
-        if 0 < opacity < 255:
+    if source_alpha is None:
+        source_alpha = Image.new("L", image.size, 255)
+    for index, (opacity, previous_opacity) in enumerate(zip(alpha.getdata(), source_alpha.getdata())):
+        if 0 < opacity < previous_opacity:
             position = (index % image.width, index // image.width)
             r, g, b = rgb.getpixel(position)
-            matte = 255 - opacity
-            r = max(0, min(255, round((r - matte) * 255 / opacity)))
-            g = min(255, round(g * 255 / opacity))
-            b = max(0, min(255, round((b - matte) * 255 / opacity)))
+            removed = (previous_opacity - opacity) * 255
+            r = max(0, min(255, round((r * previous_opacity - removed) / opacity)))
+            g = min(255, round(g * previous_opacity / opacity))
+            b = max(0, min(255, round((b * previous_opacity - removed) / opacity)))
             rgba.putpixel(position, (r, g, b, opacity))
     return rgba
 
@@ -967,7 +1000,8 @@ def save_scaled_png(
     primarily a defensive fallback. Uploads pass ``allow_upscale=False`` so
     smaller source images keep their original pixel dimensions.
     Generated isolated subjects require the reserved magenta matte unless they
-    already have alpha. Manual imports for those subjects can opt into matte
+    already have alpha. Generated alpha images get a residual matte cleanup.
+    Manual imports for those subjects can opt into matte
     detection, which preserves the original art when the evidence is ambiguous.
     """
 

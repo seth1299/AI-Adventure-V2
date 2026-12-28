@@ -302,6 +302,7 @@ class NarrationPlayer:
                     else:
                         generated = self.tts_manager.synthesize_to_file(TTSRequest(
                             text=PREVIEW_TEXT, voice=voice, speed=speed, engine=engine,
+                            is_cancelled=lambda: not self._is_active_session(session_id),
                         ))
                         audio_path = generated
                         if generated is not None and cached is not None:
@@ -482,10 +483,15 @@ class NarrationPlayer:
                             speed=speed,
                             metrics=metrics,
                             engine=tts_engine,
+                            is_cancelled=lambda: not self._is_active_session(session_id),
                         )
                         chunk_started = time.perf_counter()
                         audio_path = self.tts_manager.synthesize_to_file(request)
                         elapsed_ms = (time.perf_counter() - chunk_started) * 1000
+
+                if not self._is_active_session(session_id):
+                    _delete_file(audio_path)
+                    return
 
                 if audible and cached_chunks is None:
                     succeeded = audio_path is not None
