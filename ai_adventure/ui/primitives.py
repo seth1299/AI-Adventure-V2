@@ -104,7 +104,7 @@ class _CatalogComboBox(_NoWheelComboBox):
             self.setEditable(False)
 
     def text(self) -> str:
-        if self.currentData() == self.CUSTOM_DATA:
+        if self.currentData() == self.CUSTOM_DATA and self.currentText() == self.itemText(self.currentIndex()):
             return ""
         if self.currentData() == "" and self.currentText() == self.empty_label:
             return ""

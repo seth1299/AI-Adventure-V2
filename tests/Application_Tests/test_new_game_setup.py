@@ -239,7 +239,7 @@ class NewGameSetupTests(unittest.TestCase):
             },
         )
 
-    def test_start_location_mode_and_turn_prompt_are_model_visible(self) -> None:
+    def test_start_location_mode_is_model_visible_without_turn_prompt(self) -> None:
         setup = normalize_new_game_setup(
             {
                 "character": {"name": "Kit"},
@@ -255,9 +255,9 @@ class NewGameSetupTests(unittest.TestCase):
 
         self.assertEqual(setup["start_location_mode"], "exact")
         self.assertEqual(packet["setup"]["start_location_mode"], "exact")
-        self.assertEqual(packet["turn_prompt"], "What does Kit do now?")
+        self.assertNotIn("turn_prompt", packet)
         self.assertIn("start_location_mode", packet["requirements"]["start_location"])
-        self.assertIn("turn_prompt", packet["requirements"]["opening_scene"])
+        self.assertIn("without asking what the player does next", packet["requirements"]["opening_scene"])
 
     def test_normalized_setup_preserves_explicit_sparse_skill_levels(self) -> None:
         setup = normalize_new_game_setup(
@@ -1172,7 +1172,7 @@ class NewGameSetupTests(unittest.TestCase):
         self.assertEqual(packet["packet_type"], "new_game_setup")
         self.assertIn("Rainmarket Station", world_summary)
         self.assertIn("Realistic detective mystery", world_summary)
-        self.assertTrue(intro.endswith("What do you do now?"))
+        self.assertTrue(intro.endswith("Gemini is not configured yet."))
 
     def test_setup_packet_marks_defaults_as_requiring_ai_invention(self) -> None:
         packet = build_new_game_setup_packet(

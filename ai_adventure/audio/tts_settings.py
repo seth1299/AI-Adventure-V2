@@ -11,6 +11,12 @@ GEMINI_TTS_MODELS = {
     "gemini-3.8-flash-lite-tts": "Gemini 3.8 Flash-Lite TTS",
     "gemini-3.8-flash-tts": "Gemini 3.8 Flash TTS",
 }
+GEMINI_TTS_CAST_RULE = (
+    "This response will be spoken with Gemini TTS. Keep at most two speaking roles in the entire prose. "
+    "Use the narrator alone, the narrator with one character, or uninterrupted dialogue between two NPCs "
+    "with no narration or dialogue tags between their exact quoted lines. Keep all story facts and use "
+    "indirect narration for any additional speakers. Suggested actions are separate from spoken prose."
+)
 
 # Keep saved speaker assignments valid across engines. These are separate
 # voices, with a stable counterpart for each of the local presets.

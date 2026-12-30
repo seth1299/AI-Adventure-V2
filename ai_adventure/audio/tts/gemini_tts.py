@@ -1,4 +1,4 @@
-"""Gemini audio-output backend for chunked narration."""
+"""Gemini audio-output backend for single- and multi-speaker narration."""
 
 from __future__ import annotations
 
@@ -14,20 +14,18 @@ from ai_adventure.ai.gemini_client import create_gemini_client
 from ai_adventure.ai.request_metrics import measured_operation, record_attempt
 from ai_adventure.app.api_key_store import read_api_key
 from ai_adventure.app.features import is_ai_enabled
+from ai_adventure.audio.gemini_alignment import prepare_gemini_speech
 from ai_adventure.audio.gemini_tts_pacing import GEMINI_TTS_PACER, retry_delay_seconds
-from ai_adventure.audio.pronunciation import strip_phoneme_overrides
-from ai_adventure.audio.ssmd import strip_ssmd_markup_for_plain_tts
 from ai_adventure.audio.tts.tts_manager import TTSEngine
-from ai_adventure.audio.tts_request import TTSRequest
+from ai_adventure.audio.tts_request import TTSRequest, TTSSpeechPassage
 from ai_adventure.audio.tts_settings import GEMINI_TTS_MODELS, gemini_voice_for_local_spec
-from ai_adventure.text_sanitization import sanitize_english_text
 
 
 LOGGER = logging.getLogger(__name__)
 
 
 class GeminiTTSEngine(TTSEngine):
-    """Generate one WAV per narration chunk via Gemini Interactions."""
+    """Generate one WAV per request via Gemini Interactions."""
 
     backend = "gemini"
 
@@ -40,16 +38,19 @@ class GeminiTTSEngine(TTSEngine):
 
     def synthesize_to_file(self, request: TTSRequest) -> Path:
         metrics = request.metrics
-        voice = gemini_voice_for_local_spec(request.voice)
-        text = strip_ssmd_markup_for_plain_tts(sanitize_english_text(
-            strip_phoneme_overrides(request.text),
-            normalization=metrics.normalization if metrics is not None else None,
-        ))
+        passages = request.passages or (TTSSpeechPassage(request.text, "Narrator", request.voice, request.speed),)
+        voices = {part.speaker: gemini_voice_for_local_spec(part.voice) for part in passages}
+        if len(voices) > 2:
+            raise ValueError("Gemini narration supports at most two speakers per request.")
+        texts = [
+            prepare_gemini_speech(part.text, normalization=metrics.normalization if metrics is not None else None)
+            for part in passages
+        ]
         if metrics is not None:
-            metrics.voice = voice
+            metrics.voice = ", ".join(voices.values())
             metrics.language = "auto"
-            metrics.prepared_characters = len(text)
-        if not text:
+            metrics.prepared_characters = sum(map(len, texts))
+        if not all(texts):
             if metrics is not None:
                 metrics.failure_reason = "empty_prepared_text"
             raise ValueError("Cannot synthesize empty text.")
@@ -63,17 +64,18 @@ class GeminiTTSEngine(TTSEngine):
                 metrics.failure_reason = "missing_api_key"
             raise RuntimeError("A Gemini API key is required for cloud narration.")
 
-        content = {"type": "text", "text": text}
-        if request.speed != 1.0:
-            pace = "slower" if request.speed < 1.0 else "faster"
-            content["annotations"] = [{
-                "type": "speech_metadata",
-                "style": f"Read {pace} than the default pace, targeting {request.speed:.2f} times normal speed.",
-            }]
-        return self._generate_tts_chunk(api_key, content, voice, metrics, request.is_cancelled)
+        if len(voices) == 1:
+            speech_config = [{"voice": next(iter(voices.values()))}]
+            content = [_speech_content("\n\n".join(texts), passages[0].speed)]
+        else:
+            speech_config = {"speakers": [
+                {"speaker": speaker, "voice": voice} for speaker, voice in voices.items()
+            ]}
+            content = [_speech_content(text, part.speed, part.speaker) for text, part in zip(texts, passages)]
+        return self._generate_tts_audio(api_key, content, speech_config, metrics, request.is_cancelled)
 
     @measured_operation
-    def _generate_tts_chunk(self, api_key, content, voice, metrics, is_cancelled) -> Path:
+    def _generate_tts_audio(self, api_key, content, speech_config, metrics, is_cancelled) -> Path:
         attempt = 0
         while True:
             GEMINI_TTS_PACER.wait_for_slot(self.model, is_cancelled)
@@ -85,9 +87,9 @@ class GeminiTTSEngine(TTSEngine):
                 with create_gemini_client(api_key, http_options={"timeout": 45_000}) as client:
                     interaction = client.interactions.create(
                         model=self.model,
-                        input=[{"type": "user_input", "content": [content]}],
+                        input=[{"type": "user_input", "content": content}],
                         response_format={"type": "audio", "mime_type": "audio/wav"},
-                        generation_config={"speech_config": [{"voice": voice}]},
+                        generation_config={"speech_config": speech_config},
                         store=False,
                     )
                 break
@@ -97,7 +99,7 @@ class GeminiTTSEngine(TTSEngine):
                 delay = retry_delay_seconds(error, attempt)
                 GEMINI_TTS_PACER.pause(self.model, delay)
                 details = {"http_status": 429, "retry_delay_seconds": delay}
-                LOGGER.info("Gemini TTS rate limited. Retrying the same chunk after %.1f seconds.", delay,
+                LOGGER.info("Gemini TTS rate limited. Retrying the same request after %.1f seconds.", delay,
                             extra={"tts_metrics": {"event": "rate_limit", "model": self.model,
                                                    "attempt": attempt, **details}})
             finally:
@@ -129,3 +131,16 @@ class GeminiTTSEngine(TTSEngine):
         if metrics is not None:
             metrics.audio_ms = round(duration_ms, 2)
         return path
+
+
+def _speech_content(text: str, speed: float, speaker: str = "") -> dict:
+    content = {"type": "text", "text": text}
+    annotation = {"type": "speech_metadata"}
+    if speaker:
+        annotation["speaker"] = speaker
+    if speed != 1.0:
+        pace = "slower" if speed < 1.0 else "faster"
+        annotation["style"] = f"Read {pace} than the default pace, targeting {speed:.2f} times normal speed."
+    if speaker or speed != 1.0:
+        content["annotations"] = [annotation]
+    return content

@@ -2,14 +2,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from PySide6.QtCore import QModelIndex, QTimer
-from PySide6.QtWidgets import QApplication, QComboBox, QPlainTextEdit
+from PySide6.QtCore import QModelIndex, QThreadPool, QTimer
+from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QMessageBox, QPlainTextEdit, QTextEdit
 
 from ai_adventure.ai.gemini_service import (
     AiNarrationResult, build_d20_test_plan_prompt, build_gemini_story_prompt,
     parse_d20_test_plan_response,
 )
 from ai_adventure.persistence.save_repository import SaveRepository
+from ai_adventure.events.event_applier import EventApplier
 from ai_adventure.turn_actions import TurnAction
 from ai_adventure.ui.screens.story import StoryScreen
 from tests.qt_test_case import QtTestCase
@@ -35,6 +36,61 @@ class ActionQueueTests(QtTestCase):
 
     def select(self, action_type):
         self.screen.action_combo.setCurrentIndex(self.screen.action_combo.findData(action_type))
+
+    def test_suggested_actions_keep_the_final_narration_paragraph_without_a_question(self):
+        self.repo.append_history(
+            "story", "The door opens.\n\nThe lantern goes dark.\n\n- Step inside.",
+            suggested_actions=[{"label": "Step inside.", "prompt": "Step inside."}],
+        )
+        self.screen.refresh()
+        bubbles = [widget.toPlainText() for widget in self.screen.conversation_contents.findChildren(QTextEdit)]
+        self.assertTrue(any("The lantern goes dark." in text for text in bubbles))
+        self.assertFalse(any("Step inside." in text for text in bubbles))
+
+    def test_suggestions_hide_pickup_completed_in_this_turn_only(self):
+        actions = [
+            {"label": "Harvest the midnight lotus", "prompt": "I will carefully harvest both midnight lotus flowers."},
+            {"label": "Search the cache", "prompt": "Search the cache further."},
+            {"label": "Look for more lotus", "prompt": "Look for another patch of midnight lotus."},
+        ]
+        self.repo.append_history("story", "You find two midnight lotuses.", message_id="find",
+                                 suggested_actions=actions)
+        self.screen.refresh()
+        self.assertEqual(len(self.screen.suggested_action_buttons), 3)
+
+        EventApplier(self.repo, message_id="collect").apply_events([{
+            "type": "InventoryItemAddedEvent",
+            "payload": {"item_name": "Midnight Lotus", "item_type": "Ingredient",
+                        "amount": 2, "description": "An indigo flower.", "value_base_units": 3},
+        }])
+        self.repo.append_history("story", "You put the two flowers in your pouch.", message_id="collect",
+                                 suggested_actions=actions)
+        self.screen.refresh()
+        self.assertEqual([button.text() for button in self.screen.suggested_action_buttons],
+                         ["Search the cache", "Look for more lotus"])
+
+        self.repo.append_history("story", "You find another patch.", message_id="new-patch",
+                                 suggested_actions=actions)
+        self.screen.refresh()
+        self.assertEqual(len(self.screen.suggested_action_buttons), 3)
+
+    def test_wait_button_denies_unsafe_wait_and_advances_an_approved_wait(self):
+        start = self.repo.get_current_calendar_minute()
+        with patch.object(QInputDialog, "getInt", return_value=(90, True)), \
+                patch.object(QMessageBox, "information") as unavailable, \
+                patch("ai_adventure.ui.workers.gemini.GeminiNarrationService") as service:
+            assessment = service.return_value.assess_wait_safety
+            assessment.side_effect = [False, True]
+            for elapsed in (0, 90):
+                self.screen.wait_button.click()
+                self.assertTrue(QThreadPool.globalInstance().waitForDone(3000))
+                self.app.processEvents()
+                self.assertEqual(self.repo.get_current_calendar_minute(), start + elapsed)
+            unavailable.assert_called_once()
+            self.assertEqual(assessment.call_count, 2)
+        self.repo.set_setting("survival.enabled", True)
+        self.screen.refresh()
+        self.assertFalse(self.screen.wait_button.isEnabled())
 
     def test_queue_edits_drag_order_and_submits_one_typed_turn(self):
         self.select("say")

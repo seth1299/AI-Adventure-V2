@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from datetime import date
 
-from ai_adventure.ai.model_catalog import FLASH_RATE_CHANGE_DATE, standard_text_rates
+from ai_adventure.ai.model_catalog import DEFAULT_IMAGE_MODEL, DEFAULT_TEXT_MODEL, FLASH_RATE_CHANGE_DATE, standard_text_rates
+from ai_adventure.app.api_key_store import has_accepted_terms
 from ai_adventure.template_images import normalize_template_images
 from ai_adventure.saved_characters import SavedCharacterLibrary
 from ai_adventure.ui.saved_characters import SavedCharactersDialog, save_profile
+from ai_adventure.ui.new_game_ideas import NewGameIdeaDialog
 from ai_adventure.character_identity import normalize_character_age
 from ai_adventure.ui.widgets.character_identity import CharacterAgeInput, CharacterMeasurements, CharacterSpeciesCombo
 from ai_adventure.ui.widgets.world_species import WorldSpeciesEditor
@@ -53,7 +55,7 @@ DEFAULT_STARTING_SKILLS = (
     ("Ranged Weapons", "Use, maintain, and handle ranged weapons such as bows, crossbows, and firearms."),
 )
 DEFAULT_GAME_GENRES = (
-    "Fantasy", SCI_FI_GENRE, "Mystery", "Detective", "Horror",
+    "Fantasy", SCI_FI_GENRE, "Cyberpunk", "Futuristic", "Mystery", "Detective", "Horror",
     "Survival", "Historical", "Adventure", "Romance", "Western",
     "Post-apocalyptic", "Political intrigue", "Space opera", "Cozy life",
 )
@@ -292,11 +294,12 @@ class _GeminiApiKeyWizardPage(QWizardPage):
             "The key is kept locally and is never included in save files or templates."
         )
 
-        self.terms_text = QTextEdit()
+        self.terms_text = QTextEdit(self)
         self.terms_text.setReadOnly(True)
         self.terms_text.setMinimumHeight(250)
         self.terms_text.setMaximumHeight(360)
         self.terms_text.setPlainText(self._terms_text())
+        self._terms_accepted = has_accepted_terms(self.terms_acceptance_path, self.terms_text.toPlainText())
 
         self.help_link = QLabel(
             '<a href="api-key-help">What is a Google Gemini API Key?</a>'
@@ -311,11 +314,11 @@ class _GeminiApiKeyWizardPage(QWizardPage):
         self.help_link.linkActivated.connect(self._show_api_key_help)
 
         self.terms_checkbox = QCheckBox(
-            "I have read and agree to the Terms of Use."
+            "I have read and agree to the Terms of Use.", self
         )
         self.security_checkbox = QCheckBox(
             "I understand that providing and storing my Google Gemini API Key, "
-            "even locally on my own device, is insecure."
+            "even locally on my own device, is insecure.", self
         )
 
         self.api_key_input.textChanged.connect(self.completeChanged)
@@ -325,20 +328,28 @@ class _GeminiApiKeyWizardPage(QWizardPage):
         layout = QVBoxLayout()
         layout.addWidget(QLabel("Google Gemini API Key:"))
         layout.addWidget(self.api_key_input)
-        layout.addSpacing(8)
-        layout.addWidget(QLabel("Terms of Use and Arbitration Notice:"))
-        layout.addWidget(self.terms_text)
+        if self._terms_accepted:
+            self.terms_text.hide()
+            self.terms_checkbox.hide()
+            self.security_checkbox.hide()
+        else:
+            layout.addSpacing(8)
+            layout.addWidget(QLabel("Terms of Use and Arbitration Notice:"))
+            layout.addWidget(self.terms_text)
+            layout.addWidget(self.terms_checkbox)
+            layout.addWidget(self.security_checkbox)
         layout.addWidget(self.help_link, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(self.terms_checkbox)
-        layout.addWidget(self.security_checkbox)
         self.setLayout(layout)
+
+    def is_configured(self) -> bool:
+        """Returns whether a saved key and current acceptance already exist."""
+        return bool(self.api_key_input.text().strip()) and self._terms_accepted
 
     def isComplete(self) -> bool:
         """Requires a key and both acknowledgements before advancing."""
 
-        return bool(self.api_key_input.text().strip()) and all(
-            checkbox.isChecked()
-            for checkbox in (self.terms_checkbox, self.security_checkbox)
+        return bool(self.api_key_input.text().strip()) and (
+            self._terms_accepted or (self.terms_checkbox.isChecked() and self.security_checkbox.isChecked())
         )
 
     def validatePage(self) -> bool:
@@ -352,7 +363,7 @@ class _GeminiApiKeyWizardPage(QWizardPage):
             )
             return False
 
-        if not self.terms_checkbox.isChecked() or not self.security_checkbox.isChecked():
+        if not self.isComplete():
             QMessageBox.warning(
                 self,
                 "Acknowledgements Required",
@@ -361,11 +372,12 @@ class _GeminiApiKeyWizardPage(QWizardPage):
             return False
 
         try:
-            write_api_key(self.api_key_path, self.api_key_input.text())
-            record_terms_acceptance(
-                self.terms_acceptance_path,
-                self.terms_text.toPlainText(),
-            )
+            key = self.api_key_input.text().strip()
+            if key != read_api_key(self.api_key_path):
+                write_api_key(self.api_key_path, key)
+            if not self._terms_accepted:
+                record_terms_acceptance(self.terms_acceptance_path, self.terms_text.toPlainText())
+                self._terms_accepted = True
         except (OSError, ValueError) as error:
             LOGGER.exception("Failed to store the local Gemini API key.")
             QMessageBox.critical(
@@ -438,8 +450,8 @@ class _GeminiApiKeyWizardPage(QWizardPage):
             "To get one, sign in to Google AI Studio, open the API-key area, choose "
             "Create API key, and select or create a Google Cloud project when Google "
             "asks you to do so. Copy the key once it is shown.\n\n"
-            "In AI Adventure, paste that key into the field on the previous page. The "
-            "wizard will save it only to the local path shown in the Terms of Use. "
+            "In AI Adventure, paste that key into the Google Gemini API Key field. "
+            "The app will save it locally. You can update it in Main Menu Settings. "
             "You do not need to edit a .env file. If the key is ever exposed, revoke "
             "it in Google AI Studio and create a replacement.\n\n"
             "Google's screens and account requirements can change, so follow the "
@@ -456,6 +468,21 @@ class _GeminiApiKeyWizardPage(QWizardPage):
         dialog.exec()
 
 
+def open_gemini_key_settings(parent: QWidget, api_key_path: Path, terms_acceptance_path: Path) -> None:
+    """Opens the app-wide credential form outside the New Game flow."""
+    dialog = QWizard(parent)
+    dialog.setWindowTitle("Google Gemini API Key")
+    dialog.setButtonText(QWizard.WizardButton.FinishButton, "Save")
+    page = _GeminiApiKeyWizardPage(api_key_path, terms_acceptance_path, dialog)
+    if page.is_configured():
+        page.setSubTitle("Update the saved key used by all adventures on this device.")
+    dialog.addPage(page)
+    try:
+        dialog.exec()
+    finally:
+        dialog.deleteLater()
+
+
 class NewGameWizard(QWizard):
     """Multi-step new-game setup flow."""
 
@@ -463,11 +490,13 @@ class NewGameWizard(QWizard):
         self,
         parent: QWidget | None = None,
         *,
+        simple: bool = False,
         template_setup: dict[str, Any] | None = None,
         saved_character_library: SavedCharacterLibrary | None = None,
         saved_species_dir: Path | None = None,
         skill_catalog: list[dict[str, Any]] | None = None,
         starter_item_catalog: list[dict[str, Any]] | None = None,
+        currency_catalog: dict[str, dict[str, Any]] | None = None,
         choice_catalogs: dict[str, list[str]] | None = None,
         choice_descriptions: dict[str, dict[str, str]] | None = None,
         tts_enabled: bool = True,
@@ -484,6 +513,7 @@ class NewGameWizard(QWizard):
     ) -> None:
         super().__init__(parent)
 
+        self.simple = simple
         self._template_images = []
         self.saved_character_library = saved_character_library
         self._saved_character_id: str | None = None
@@ -504,6 +534,7 @@ class NewGameWizard(QWizard):
             for item in (skill_catalog or []) if isinstance(item, dict)
         }
         self.starter_item_catalog = self._merge_starter_item_catalog(starter_item_catalog or [])
+        self.currency_catalog = currency_catalog or {}
         self.choice_catalogs = {
             key: list(values)
             for key, values in (choice_catalogs or {}).items()
@@ -566,6 +597,7 @@ class NewGameWizard(QWizard):
         self.tts_speed_slider: QSlider | None = None
         self.tts_settings_widget: TTSSettingsWidget | None = None
         self._legacy_currency_description = ""
+        self._legacy_economy_examples: list[dict[str, Any]] = []
         self._pronunciation_map: PronunciationMap = {}
         self._starting_location_row_id_counter = 0
         self._custom_calendar_settings = dict(GREGORIAN_CALENDAR_SETTINGS)
@@ -604,6 +636,27 @@ class NewGameWizard(QWizard):
         self._apply_theme()
 
         self._build_adventure_page()
+        if self.simple:
+            self.setWindowTitle("Simple New Game")
+            self.setButtonText(QWizard.WizardButton.FinishButton, "Start Adventure")
+            self._build_simple_options_pages()
+        else:
+            self._build_advanced_pages(saved_species_dir)
+            self._configure_save_and_exit_button()
+        self._configure_tab_navigation()
+
+        self.currentIdChanged.connect(self._schedule_page_heading_style)
+        self._last_page_id = self.currentId()
+        self.currentIdChanged.connect(self._handle_wizard_page_changed)
+        self._style_current_page_headings()
+        self._music_preview_timer = QTimer(self)
+        self._music_preview_timer.setInterval(250)
+        self._music_preview_timer.timeout.connect(self._check_music_preview_finished)
+
+        if template_setup is not None and not self.simple:
+            self.load_setup(template_setup)
+
+    def _build_advanced_pages(self, saved_species_dir: Path | None) -> None:
         self.world_species_page = QWizardPage(self)
         self.world_species_page.setTitle("World Species")
         self.world_species_page.setSubTitle("Choose which species inhabit your world.")
@@ -627,25 +680,14 @@ class NewGameWizard(QWizard):
         if self.tts_enabled:
             self._build_tts_page()
         self._build_calendar_page()
-        self._configure_tab_navigation()
-        self._configure_save_and_exit_button()
-
-        self.currentIdChanged.connect(self._schedule_page_heading_style)
-        self._last_page_id = self.currentId()
-        self.currentIdChanged.connect(self._handle_wizard_page_changed)
-        self._style_current_page_headings()
-        self._music_preview_timer = QTimer(self)
-        self._music_preview_timer.setInterval(250)
-        self._music_preview_timer.timeout.connect(self._check_music_preview_finished)
-
-        if template_setup is not None:
-            self.load_setup(template_setup)
 
     def register_tutorial(self, tutorial: TutorialController) -> None:
         tutorial.register(
             "wizard_adventure", self.page(self.adventure_page_id),
             name=self.title_input, world_details=self.world_context_input,
         )
+        if self.simple:
+            return
         tutorial.register("wizard_world_species", self.world_species_page, roster=self.world_species_editor.roster)
         tutorial.register(
             "wizard_starting_locations", self.page(self.starting_locations_page_id),
@@ -846,7 +888,7 @@ class NewGameWizard(QWizard):
             self.reject()
 
     def accept(self) -> None:
-        if self._validate_unique_starting_skills():
+        if self.simple or self._validate_unique_starting_skills():
             super().accept()
 
     def _validate_unique_starting_skills(self) -> bool:
@@ -1268,6 +1310,29 @@ class NewGameWizard(QWizard):
     def build_template_setup(self) -> dict[str, Any]:
         """Builds a raw wizard-shaped setup suitable for a partial template."""
 
+        if self.simple:
+            image_model = self.simple_image_combo.currentData()
+            return {
+                "title": self.title_input.text(),
+                "character": {
+                    "name": self.character_name_input.text(),
+                    "gender_identity": self.character_gender_combo.currentData(),
+                    "backstory": self.backstory_input.toPlainText(),
+                },
+                "specified_genre": self.genre_input.text(),
+                "world_context": self.world_context_input.toPlainText(),
+                "rules_version": RULES_VERSION,
+                "skill_preset": "beginner",
+                "audio": {**self.audio_defaults, **self._tts_settings_value()},
+                "ai_settings": {
+                    "text_model": self.simple_gm_combo.currentData(),
+                    "model_intelligence": "faster" if self.simple_gm_combo.currentIndex() == 0 else "smarter",
+                    "allowed_content_categories": self.model_content_combo.selected_categories(),
+                    "additional_context": self.additional_ai_context_input.toPlainText().strip(),
+                },
+                "images": {"enabled": bool(image_model), "model": image_model},
+            }
+
         self._new_game_ai_settings = self._new_game_ai_settings_from_controls()
         self._new_game_image_settings = self._new_game_image_settings_from_controls()
         calendar_type = self.calendar_type_combo.currentData() or "gregorian"
@@ -1287,7 +1352,7 @@ class NewGameWizard(QWizard):
             starting_calendar["time_of_day_minutes"] = (
                 start_time.hour() * 60 + start_time.minute()
             )
-        economy_examples = self._economy_examples_from_table()
+        economy_examples = deepcopy(self._legacy_economy_examples)
 
         skills = [
             {
@@ -1511,10 +1576,7 @@ class NewGameWizard(QWizard):
 
         self._load_starting_wealth(clean_setup["starting_wealth"])
 
-        self.economy_examples_table.setRowCount(0)
-
-        for example in clean_setup["economy_examples"]:
-            self._append_economy_example_row(example)
+        self._legacy_economy_examples = clean_setup["economy_examples"]
 
         self._legacy_currency_description = (
             "" if clean_setup["economy_examples"] else clean_setup["currency_description"]
@@ -1781,38 +1843,52 @@ class NewGameWizard(QWizard):
             return "#d9a441"
         return "#d9534f"
 
+    def _open_ideas(self, topics: dict[str, str]) -> None:
+        dialog = NewGameIdeaDialog(
+            self, topics, self.genre_input.text(),
+            self.character_gender_combo.currentData() or "",
+        )
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _idea_button(self, topic: str, title: str, *, text: str = "Idea…") -> QPushButton:
+        button = QPushButton(text)
+        button.setAccessibleName(title)
+        button.setToolTip(title)
+        button.setObjectName(f"idea_{topic}")
+        button.clicked.connect(lambda: self._open_ideas({topic: title}))
+        return button
+
+    def _with_idea(self, editor: QWidget, topic: str, title: str) -> QWidget:
+        row = QWidget()
+        row.setFocusProxy(editor)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(editor, 1)
+        layout.addWidget(self._idea_button(topic, title), alignment=Qt.AlignmentFlag.AlignTop)
+        return row
+
+    def _build_character_gender_combo(self) -> None:
+        self.character_gender_combo = _NoWheelComboBox()
+        self.character_gender_combo.addItem("Not specified", "")
+        for gender in ("Male", "Female", "Nonbinary"):
+            self.character_gender_combo.addItem(gender, gender)
+
     def _build_adventure_page(self) -> None:
         """Builds the adventure/world setup page."""
 
         page = QWizardPage()
-        page.setTitle("Adventure")
-        page.setSubTitle("Name the save and describe the kind of game you want.")
+        page.setTitle("Adventure Premise" if self.simple else "Adventure")
+        page.setSubTitle(
+            "Choose a genre or leave it open for the Game Master. The Game Master can fill in the rest."
+            if self.simple else "Name the save and describe the kind of game you want."
+        )
 
         self.title_input = QLineEdit()
         self.title_input.setText("New Adventure")
-
-        self.game_style_input = QTextEdit()
-        self.game_style_input.setPlaceholderText(
-            "Tone, realism, pacing, themes, or playstyle preferences..."
-        )
-
         self.genre_input = _MultiChoiceInput(self.choice_catalogs["genres"])
-
-        self.start_location_input = QLineEdit()
-        self.start_location_input.setPlaceholderText(
-            "Optional: deserted island, frozen sea, crime scene, ruined store..."
-        )
-        self.start_location_input.setVisible(False)
-        self.start_location_mode_combo = _NoWheelComboBox()
-        self.start_location_mode_combo.addItem("Use as suggestion", "suggestion")
-        self.start_location_mode_combo.addItem("Use exactly this", "exact")
-        self.start_location_mode_combo.setVisible(False)
-
-        self.opening_scene_request_input = QTextEdit()
-        self.opening_scene_request_input.setPlaceholderText(
-            "Optional: describe the situation, mood, event, or hook you want the opening scene to begin with..."
-        )
-
         self.world_context_input = QTextEdit()
         self.world_context_input.setPlaceholderText(
             "Named locations, factions, guilds, religions, political tensions, tone, themes..."
@@ -1820,23 +1896,97 @@ class NewGameWizard(QWizard):
 
         layout = QFormLayout()
         _configure_responsive_form(layout)
-        layout.addRow("Game Name:", self.title_input)
+        layout.addRow("Game Name:", self._with_idea(self.title_input, "title", "Game Name Idea"))
         layout.addRow("Genres (select all that apply):", self.genre_input)
-        layout.addRow("Game Style:", self.game_style_input)
-        layout.addRow("World Details:", self.world_context_input)
+        if self.simple:
+            self.character_name_input = QLineEdit()
+            self.character_name_input.setPlaceholderText("Leave blank to let the Game Master choose")
+            self._build_character_gender_combo()
+            layout.addRow("Gender:", self.character_gender_combo)
+            layout.addRow("Character Name:", self._with_idea(self.character_name_input, "character_name", "Character Name Idea"))
+            self.backstory_input = QTextEdit()
+            self.backstory_input.setPlaceholderText("Optional character history, goals, or relationships")
+            layout.addRow("Backstory:", self._with_idea(self.backstory_input, "backstory", "Backstory Idea"))
+        else:
+            self.game_style_input = QTextEdit()
+            self.game_style_input.setPlaceholderText(
+                "Tone, realism, pacing, themes, or playstyle preferences..."
+            )
+            layout.addRow("Game Style:", self._with_idea(self.game_style_input, "style", "Game Style Idea"))
+            self.start_location_input = QLineEdit()
+            self.start_location_input.setPlaceholderText(
+                "Optional: deserted island, frozen sea, crime scene, ruined store..."
+            )
+            self.start_location_input.setVisible(False)
+            self.start_location_mode_combo = _NoWheelComboBox()
+            self.start_location_mode_combo.addItem("Use as suggestion", "suggestion")
+            self.start_location_mode_combo.addItem("Use exactly this", "exact")
+            self.start_location_mode_combo.setVisible(False)
+            self.opening_scene_request_input = QTextEdit()
+            self.opening_scene_request_input.setPlaceholderText(
+                "Optional: describe the situation, mood, event, or hook you want the opening scene to begin with..."
+            )
+        layout.addRow("World Details:", self._with_idea(self.world_context_input, "world", "World Details Idea"))
+        if self.simple:
+            more_ideas = QPushButton("More Ideas…")
+            more_ideas.setToolTip("Browse ideas for your world details or backstory")
+            more_ideas.clicked.connect(lambda: self._open_ideas({
+                "location": "Location", "skill": "Skill", "opening": "Opening Scene",
+                "npc": "NPC", "quest": "Quest", "item": "Starting Item",
+            }))
+            layout.addRow("", _button_row(more_ideas))
         page.setLayout(layout)
 
         self.adventure_page_id = self.addPage(page)
 
+    def _build_simple_options_pages(self) -> None:
+        page = QWizardPage()
+        page.setTitle("Game Master and Images")
+        self.simple_gm_combo = _NoWheelComboBox()
+        self.simple_gm_combo.addItem("Fast", DEFAULT_TEXT_MODEL)
+        self.simple_gm_combo.addItem("Smart", "gemini-3.6-flash")
+        for index in range(self.simple_gm_combo.count()):
+            model = text_model_metadata(self.simple_gm_combo.itemData(index))
+            self.simple_gm_combo.setItemData(index, model["label"], Qt.ItemDataRole.ToolTipRole)
+        self.simple_image_combo = _NoWheelComboBox()
+        self.simple_image_combo.addItem("None", "")
+        self.simple_image_combo.addItem("Fast", DEFAULT_IMAGE_MODEL)
+        self.simple_image_combo.addItem("Quality", "gemini-nano-banana-3")
+        for index in range(1, self.simple_image_combo.count()):
+            model = image_model_metadata(self.simple_image_combo.itemData(index))
+            self.simple_image_combo.setItemData(index, model["label"], Qt.ItemDataRole.ToolTipRole)
+        form = QFormLayout(page)
+        _configure_responsive_form(form)
+        form.addRow("Game Master Type", self.simple_gm_combo)
+        form.addRow("Image Generation", self.simple_image_combo)
+        self.addPage(page)
+
+        if self.tts_enabled:
+            self._build_tts_page()
+
+        safety_page = QWizardPage()
+        safety_page.setTitle("Content Safety")
+        safety_page.setSubTitle("Choose which content may appear in this adventure.")
+        self.model_content_combo = ContentCategoryComboBox(parent=safety_page)
+        self.additional_ai_context_input = QTextEdit(safety_page)
+        self.additional_ai_context_input.setPlaceholderText("Optional topics or themes you want the Game Master to avoid")
+        safety_form = QFormLayout(safety_page)
+        _configure_responsive_form(safety_form)
+        safety_form.addRow("Allowed Content", self.model_content_combo)
+        safety_form.addRow("Content Boundaries", self.additional_ai_context_input)
+        self.addPage(safety_page)
+        self._build_api_key_page()
+
     def _build_api_key_page(self) -> None:
         """Builds the local Gemini API-key and consent page."""
 
-        self.api_key_page = _GeminiApiKeyWizardPage(
-            self.api_key_path,
-            self.terms_acceptance_path,
-            self,
-        )
-        self.addPage(self.api_key_page)
+        # Let addPage parent the form only when it belongs in the wizard.
+        page = _GeminiApiKeyWizardPage(self.api_key_path, self.terms_acceptance_path)
+        self.api_key_page = None
+        if page.is_configured():
+            return
+        self.api_key_page = page
+        self.addPage(page)
 
     def _build_starting_locations_page(self) -> None:
         """Builds the requested starting Travel locations page."""
@@ -1877,7 +2027,8 @@ class NewGameWizard(QWizard):
             stretch_columns={0, 1, 4},
             compact_columns={2, 3, 5},
         )
-        layout.addWidget(_button_row(self.add_starting_location_button, self._clear_table_button(
+        location_idea = self._idea_button("location", "Location Idea", text="Location Idea…")
+        layout.addWidget(_button_row(self.add_starting_location_button, location_idea, self._clear_table_button(
             self.starting_locations_table, "starting locations",
             after_clear=self._refresh_starting_location_dropdowns)))
         layout.addWidget(self.starting_locations_table)
@@ -1888,7 +2039,7 @@ class NewGameWizard(QWizard):
                 "Suggest what you would like the first scene to be about at the selected starting location."
             )
         )
-        opening_scene_group_layout.addWidget(self.opening_scene_request_input)
+        opening_scene_group_layout.addWidget(self._with_idea(self.opening_scene_request_input, "opening", "Opening Scene Idea"))
         layout.addWidget(opening_scene_group, 1)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         page.setLayout(layout)
@@ -2150,7 +2301,7 @@ class NewGameWizard(QWizard):
         )
         self.starting_task_guidance_group = QGroupBox("Optional A.I. Quest Nudge")
         guidance_layout = QVBoxLayout()
-        guidance_layout.addWidget(self.starting_task_guidance_input)
+        guidance_layout.addWidget(self._with_idea(self.starting_task_guidance_input, "quest", "Quest Idea"))
         self.starting_task_guidance_group.setLayout(guidance_layout)
 
         self.starting_task_name_input = _CatalogComboBox(
@@ -2183,6 +2334,7 @@ class NewGameWizard(QWizard):
         custom_form.addRow("Location:", self.starting_task_location_input)
         custom_form.addRow("Reward:", self.starting_task_reward_input)
         custom_form.addRow("Due:", self.starting_task_due_date_input)
+        custom_form.addRow("", _button_row(self._idea_button("quest", "Quest Idea", text="Quest Idea…")))
         self.starting_task_custom_group.setLayout(custom_form)
         self.starting_task_name_input.currentIndexChanged.connect(
             lambda _index: self._apply_catalog_text_description(
@@ -2294,7 +2446,8 @@ class NewGameWizard(QWizard):
         npc_editor_layout = QVBoxLayout()
         npc_editor_layout.setContentsMargins(0, 0, 0, 0)
         npc_editor_layout.setSpacing(8)
-        npc_editor_layout.addWidget(_button_row(self.add_npc_button, self._clear_table_button(
+        npc_idea = self._idea_button("npc", "NPC Idea", text="NPC Idea…")
+        npc_editor_layout.addWidget(_button_row(self.add_npc_button, npc_idea, self._clear_table_button(
             self.starting_npcs_table, "starting NPCs", after_clear=self._sync_starting_party_choices)))
         npc_editor_layout.addWidget(self.starting_npcs_table)
         self.starting_npcs_editor_container = QWidget()
@@ -2614,8 +2767,7 @@ class NewGameWizard(QWizard):
             self._sync_character_pronoun_controls
         )
         self._set_character_pronouns(DEFAULT_CHARACTER_PRONOUNS)
-        self.character_gender_input = QLineEdit()
-        self.character_gender_input.setPlaceholderText("Optional")
+        self._build_character_gender_combo()
         self._preferred_character_species = ""
         self.character_species_combo = CharacterSpeciesCombo()
         self.character_species_combo.activated.connect(self._remember_character_species)
@@ -2650,16 +2802,16 @@ class NewGameWizard(QWizard):
         library_buttons = _button_row(self.load_saved_character_button, self.save_character_button)
         library_buttons.setVisible(self.saved_character_library is not None)
         layout.addRow(library_buttons)
-        layout.addRow("Name:", self.character_name_input)
+        layout.addRow("Name:", self._with_idea(self.character_name_input, "character_name", "Character Name Idea"))
         layout.addRow("Name Pronunciation:", self.character_name_pronunciation_input)
         layout.addRow("Pronouns:", self.character_pronouns_combo)
         layout.addRow("Custom Pronouns:", self.character_custom_pronouns_input)
-        layout.addRow("Gender:", self.character_gender_input)
+        layout.addRow("Gender:", self.character_gender_combo)
         layout.addRow("Species:", self.character_species_combo)
         layout.addRow("Age:", self.character_age_input)
         self.character_measurements.add_rows(layout)
-        layout.addRow("Appearance:", self.appearance_input)
-        layout.addRow("Backstory:", self.backstory_input)
+        layout.addRow("Appearance:", self._with_idea(self.appearance_input, "appearance", "Appearance Idea"))
+        layout.addRow("Backstory:", self._with_idea(self.backstory_input, "backstory", "Backstory Idea"))
         layout.addRow("Base carrying capacity:", self.character_capacity_input)
         layout.addRow("Notes:", self.character_notes_input)
         self._sync_character_pronoun_controls()
@@ -2678,7 +2830,7 @@ class NewGameWizard(QWizard):
             "name": self.character_name_input.text(),
             "name_pronunciation": self.character_name_pronunciation_input.text(),
             "pronouns": self._character_pronouns_from_controls(),
-            "gender_identity": self.character_gender_input.text().strip(),
+            "gender_identity": self.character_gender_combo.currentData() or "",
             "species": self.character_species_combo.currentData() or "",
             "age": self.character_age_input.age(),
             **self.character_measurements.profile(),
@@ -2691,7 +2843,12 @@ class NewGameWizard(QWizard):
         self.character_name_input.setText(character["name"])
         self.character_name_pronunciation_input.setText(character["name_pronunciation"])
         self._set_character_pronouns(character["pronouns"])
-        self.character_gender_input.setText(character.get("gender_identity") or "")
+        gender = str(character.get("gender_identity") or "").strip()
+        gender_index = self.character_gender_combo.findData(gender)
+        if gender_index < 0:
+            self.character_gender_combo.addItem(gender, gender)
+            gender_index = self.character_gender_combo.count() - 1
+        self.character_gender_combo.setCurrentIndex(gender_index)
         self._preferred_character_species = character.get("species") or ""
         self._sync_character_species()
         self.character_age_input.setValue(normalize_character_age(character.get("age")) or 0)
@@ -2860,7 +3017,7 @@ class NewGameWizard(QWizard):
         self.skill_name_error.setStyleSheet("color: #e57373;")
         self.skill_name_error.hide()
         layout.addWidget(self.skill_name_error)
-
+        layout.addWidget(_button_row(self._idea_button("skill", "Skill Idea", text="Skill Idea…")))
 
         for level in range(5, 0, -1):
             group = QGroupBox(f"Level {level}")
@@ -3957,7 +4114,8 @@ class NewGameWizard(QWizard):
         self.no_world_magic_checkbox.toggled.connect(
             self._refresh_starter_item_suggestions
         )
-        add_suggested_item_button = QPushButton("Add Suggested Item")
+        add_suggested_item_button = QPushButton("Add")
+        add_suggested_item_button.setToolTip("Add the selected genre suggestion")
         add_suggested_item_button.clicked.connect(self._add_selected_starter_item_suggestion)
         add_item_suggestion_button = QPushButton("Add Custom Item Idea")
         add_item_suggestion_button.clicked.connect(
@@ -3984,24 +4142,6 @@ class NewGameWizard(QWizard):
 
         add_currency_button = QPushButton("Add Currency")
         add_currency_button.clicked.connect(lambda: self._append_currency_row({}))
-
-        self.economy_examples_table = _AppTableWidget(0, 3)
-        self.economy_examples_table.setHorizontalHeaderLabels(["Item", "Base Units", "Remove"])
-        _configure_inline_table(
-            self.economy_examples_table,
-            ECONOMY_EXAMPLE_COLUMN_WIDTHS,
-            minimum_height=140,
-        )
-        _configure_responsive_table(
-            self.economy_examples_table,
-            stretch_columns={0},
-            compact_columns={1, 2},
-        )
-
-        add_economy_example_button = QPushButton("Add Economy Item")
-        add_economy_example_button.clicked.connect(
-            lambda: self._append_economy_example_row({})
-        )
 
         self.starting_wealth_basic_button = QPushButton("Basic")
         self.starting_wealth_advanced_button = QPushButton("Advanced")
@@ -4107,7 +4247,8 @@ class NewGameWizard(QWizard):
         _configure_responsive_table(self.starter_item_suggestions_table, stretch_columns={0}, compact_columns={1})
         basic_inventory_layout.addRow("Item / equipment ideas:", self.starter_item_suggestions_table)
         basic_inventory_layout.addRow("Genre suggestions:", _button_row(self.starter_item_suggestion_combo, add_suggested_item_button))
-        basic_inventory_layout.addRow("", _button_row(add_item_suggestion_button, self._clear_table_button(
+        basic_item_idea = self._idea_button("item", "Starting Item Idea", text="Item Idea…")
+        basic_inventory_layout.addRow("", _button_row(add_item_suggestion_button, basic_item_idea, self._clear_table_button(
             self.starter_item_suggestions_table, "item and equipment ideas")))
         basic_inventory_widget = QWidget()
         basic_inventory_widget.setLayout(basic_inventory_layout)
@@ -4115,7 +4256,8 @@ class NewGameWizard(QWizard):
         advanced_inventory_layout = QFormLayout()
         _configure_responsive_form(advanced_inventory_layout)
         advanced_inventory_layout.addRow("Items:", self.starter_items_table)
-        advanced_inventory_layout.addRow("", _button_row(add_item_button, self._clear_table_button(
+        advanced_item_idea = self._idea_button("item", "Starting Item Idea", text="Item Idea…")
+        advanced_inventory_layout.addRow("", _button_row(add_item_button, advanced_item_idea, self._clear_table_button(
             self.starter_items_table, "starter items")))
         advanced_inventory_widget = QWidget()
         advanced_inventory_widget.setLayout(advanced_inventory_layout)
@@ -4133,9 +4275,6 @@ class NewGameWizard(QWizard):
         layout.addRow("Currencies:", self.currency_table)
         layout.addRow("", _button_row(add_currency_button, self._clear_table_button(
             self.currency_table, "currencies and their starting amounts", clear=self._clear_currency_table)))
-        layout.addRow("Economy Notes:", self.economy_examples_table)
-        layout.addRow("", _button_row(add_economy_example_button, self._clear_table_button(
-            self.economy_examples_table, "economy notes")))
         wealth_mode_label = QLabel(
             "Starting wealth: Basic lets the A.I. interpret plain-language "
             "guidance; Advanced stores the exact denomination counts below."
@@ -4420,7 +4559,7 @@ class NewGameWizard(QWizard):
             audio_settings=self.audio_defaults,
             voice_options=self.voice_options,
             on_sample_voice=self._sample_voice,
-            player_pronouns_provider=self._character_pronouns_from_controls,
+            player_pronouns_provider=None if self.simple else self._character_pronouns_from_controls,
             on_custom_voice_saved=self.on_tts_settings_saved,
             custom_voice_storage_path=self.custom_voice_storage_path,
         )
@@ -4551,15 +4690,33 @@ class NewGameWizard(QWizard):
             self.currency_table,
             denomination,
             self._remove_currency_row,
+            name_options=sorted((item["name"] for item in self.currency_catalog.values()), key=str.casefold),
         )
 
         row = self.currency_table.rowCount() - 1
         name_input = self.currency_table.cellWidget(row, 0)
         value_input = self.currency_table.cellWidget(row, 2)
-        if isinstance(name_input, QLineEdit):
-            name_input.textChanged.connect(self._sync_starting_wealth_currency_options)
+        if isinstance(name_input, _CatalogComboBox):
+            name_input.currentTextChanged.connect(self._sync_starting_wealth_currency_options)
+            name_input.activated.connect(lambda index: self._apply_saved_currency(name_input, index))
         if isinstance(value_input, QSpinBox):
             value_input.valueChanged.connect(self._sync_starting_wealth_currency_options)
+        self._sync_starting_wealth_currency_options()
+
+    def _apply_saved_currency(self, name_input: _CatalogComboBox, index: int) -> None:
+        saved = self.currency_catalog.get(str(name_input.itemData(index) or "").casefold())
+        row = _row_for_cell_widget(self.currency_table, name_input)
+        if saved is None or row < 0:
+            return
+        self.currency_table.cellWidget(row, 1).setText(saved["plural_name"])
+        value_input = self.currency_table.cellWidget(row, 2)
+        other_values = {
+            self.currency_table.cellWidget(other_row, 2).value()
+            for other_row in range(self.currency_table.rowCount())
+            if other_row != row and self.currency_table.cellWidget(other_row, 0).text()
+        }
+        if row > 0 and saved["value"] not in other_values:
+            value_input.setValue(saved["value"])
         self._sync_starting_wealth_currency_options()
 
     def _remove_currency_row(self, button: QPushButton) -> None:
@@ -4741,25 +4898,6 @@ class NewGameWizard(QWizard):
         self.starting_wealth_summary_label.setText(
             f"Total: {formatted} ({total} base units)"
         )
-
-    def _append_economy_example_row(self, example: dict[str, Any]) -> None:
-        """Adds a common-price example row to the wizard table."""
-
-        _append_economy_example_table_row(
-            self.economy_examples_table,
-            example,
-            self._remove_economy_example_row,
-        )
-
-    def _remove_economy_example_row(self, button: QPushButton) -> None:
-        """Removes the common-price example row containing button."""
-
-        _remove_table_row_by_button(self.economy_examples_table, button)
-
-    def _economy_examples_from_table(self) -> list[dict[str, Any]]:
-        """Reads common-price examples from the wizard table."""
-
-        return _economy_examples_from_table(self.economy_examples_table)
 
     def _build_calendar_page(self) -> None:
         """Builds the calendar and time page."""

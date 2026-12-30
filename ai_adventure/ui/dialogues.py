@@ -1401,6 +1401,7 @@ class MainMenuSettingsDialog(QDialog):
         on_sample_voice: SampleVoiceCallback | None = None,
         custom_voice_storage_path: Path | str | None = None,
         on_restore_defaults: Callable[[dict[str, Any]], None] | None = None,
+        on_gemini_key_settings: Callable[[QWidget], None] | None = None,
     ) -> None:
         super().__init__(parent)
 
@@ -1608,6 +1609,10 @@ class MainMenuSettingsDialog(QDialog):
         cancel_button.clicked.connect(self.reject)
 
         button_row = QHBoxLayout()
+        if on_gemini_key_settings is not None:
+            self.gemini_key_button = QPushButton("Gemini API Key…")
+            self.gemini_key_button.clicked.connect(lambda: on_gemini_key_settings(self))
+            button_row.addWidget(self.gemini_key_button)
         button_row.addStretch()
         button_row.addWidget(save_button)
         button_row.addWidget(self.restore_defaults_button)

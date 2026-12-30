@@ -7,6 +7,33 @@ from ai_adventure.ui.common import *  # noqa: F401,F403
 from ai_adventure.ui.dialogues import *  # noqa: F401,F403
 
 
+def _format_d20_test(test: dict[str, Any]) -> str:
+    title = f"{test['attribute']} {test['test_kind']}"
+    if test["skill_name"]:
+        title += f" ({test['skill_name']})"
+    result = f"{test['roll']} {test['bonus']:+d} = {test['total']} vs DC {test['dc']} — {test['outcome']}"
+    rolls = test["rolls"]
+    if len(rolls) == 2:
+        mode = test.get("roll_mode")
+        if not mode:
+            # Older saves recorded the dice and kept value only.
+            if rolls[0] == rolls[1]:
+                mode = "roll mode unknown"
+            else:
+                mode = "advantage" if test["roll"] == max(rolls) else "disadvantage"
+        kept_index = rolls.index(test["roll"])
+        dice = ", ".join(
+            f"{roll} (kept)" if index == kept_index else str(roll)
+            for index, roll in enumerate(rolls)
+        )
+        result = f"{mode.capitalize()} · Rolls {dice}\n{result}"
+    return (
+        f"{title}: {result}\n"
+        f"Reason: {test.get('reason') or 'Not recorded'}\n"
+        f"Associated message_ID: {test.get('message_id') or 'Not associated'}"
+    )
+
+
 class StatsScreen(RepositoryBackedWidget):
     """Attributes, derived stats, progression rewards, and learned skills."""
 
@@ -90,11 +117,7 @@ class StatsScreen(RepositoryBackedWidget):
         self.spend_rewards_button.setEnabled(bool(stats["reward_choices"] or stats["skill_advances"]))
         if self.playtesting_tools:
             self.tests_label.setText("\n\n".join(
-                f"{t['attribute']} {t['test_kind']}" + (f" ({t['skill_name']})" if t['skill_name'] else "") +
-                f": {t['rolls']} {t['bonus']:+d} = {t['total']} vs DC {t['dc']} — {t['outcome']}\n"
-                f"Reason: {t.get('reason') or 'Not recorded'}\n"
-                f"Associated message_ID: {t.get('message_id') or 'Not associated'}"
-                for t in repository.list_d20_tests()
+                _format_d20_test(test) for test in repository.list_d20_tests()
             ) or "No d20 tests recorded yet.")
         skills = repository.list_skills()
         skills.sort(

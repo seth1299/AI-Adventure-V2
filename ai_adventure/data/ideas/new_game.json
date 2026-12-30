@@ -1,0 +1,152 @@
+{
+  "Fantasy": {
+    "aliases": ["fantasy", "high fantasy", "dark fantasy", "low fantasy", "sword and sorcery"],
+    "title": ["The Bells Beneath Alderfen", "A Road of Borrowed Stars", "The Glass Orchard"],
+    "world": [
+      "Three river towns share a council that can meet only when the water freezes. This winter, the river has stopped cooling, and each town has a different explanation.",
+      "The Orchard Court grows glass fruit that preserves a single memory. Its gardeners have gone on strike after finding the same childhood inside every new harvest.",
+      "A chain of hilltop inns keeps a mountain road open through a yearly agreement with the wind. The youngest innkeeper has inherited a copy of the agreement with an extra name on it."
+    ],
+    "style": [
+      "A folkloric journey where bargains and hospitality matter as much as bravery.",
+      "A small-town fantasy with practical magic, lasting friendships, and mysteries that unfold through ordinary work."
+    ],
+    "character_names": {
+      "male": ["Rowan Emberford", "Tarin Mossbridge", "Osric Vale", "Iven Thistlebrook"],
+      "female": ["Mira Alderwell", "Nessa Flintmere", "Sela Moonfen", "Orla Dunbranch"],
+      "nonbinary": ["Aster Whitethorn", "Lark Reedward", "Briar Snowmere", "Sable Glassroot"]
+    },
+    "backstory": [
+      "You grew up repairing mile markers for the road guild. Your mentor disappeared after carving a marker for a town that appears on no map, leaving you the tools and a year's unpaid dues.",
+      "Your family runs a ferry that makes one crossing a year with no passengers. This time someone stepped off, thanked you for a favor you have yet to do, and left your family's missing ledger.",
+      "You apprenticed to a herbalist whose cures depended on knowing every neighbor by name. Now the neighbors have started forgetting each other, and your old apprenticeship notebook is suddenly in demand."
+    ],
+    "appearance": [
+      "Weathered green traveling coat with a new patch at every elbow seam, and a brass clasp shaped like a curled leaf.",
+      "A neat braid tied with mismatched ribbons, ink-dark fingertips, and boots carefully repaired with red thread."
+    ],
+    "location": [
+      "Bellroot Abbey\nAn abandoned abbey whose bells still ring underground. Local shepherds use the timing to predict rain.",
+      "The Copper Causeway\nA toll road that emerges from the marsh for two hours at dawn and changes route every spring.",
+      "The Glass Orchard\nA walled garden where every tree bears a memory somebody paid to forget."
+    ],
+    "opening": [
+      "At a market held on a frozen river, every stall has shut except a map seller whose latest map shows where you are standing three days from now.",
+      "While covering the last ferry crossing, you find a dry letter on the empty seat. It is addressed to the river itself."
+    ],
+    "skill": [
+      "Trail Reading\nRead footprints, broken plants, and changes in terrain to follow travelers or animals.",
+      "Herbal Lore\nRecognize useful plants and fungi and recall their habitats, seasons, and common uses.",
+      "Oath Lore\nInterpret regional taboos, ritual obligations, and the wording of old bargains."
+    ],
+    "npc": [
+      "Tess Barleywick\nA ferryman who trades gossip for help cataloging the odd things caught in the river nets.",
+      "Prior Calden\nThe last custodian of a shuttered abbey, still receiving letters addressed to people who left decades ago."
+    ],
+    "quest": [
+      "The Unrung Bell\nFind out why a hillside town's evening bell has gone silent while its underground echo still sounds.",
+      "An Empty Place at the Feast\nDeliver a dinner invitation to a guest whom everyone remembers under a different name."
+    ],
+    "item": ["A rain-spotted road atlas with folded corners marking reliable places to sleep.", "A waxed herb pouch with labeled inner pockets and room for a small field notebook."]
+  },
+  "Detective/Mystery": {
+    "aliases": ["detective", "mystery", "noir", "crime", "whodunit", "crime fiction"],
+    "title": ["A Key for Room Seven", "The Ferry Didn't Stop", "No Calls After Midnight"],
+    "world": [
+      "In a riverside city, a demolished hotel still receives letters at its old address. The postal clerk has been filing them, and the latest envelope contains a receipt dated tomorrow.",
+      "A declining resort town elects its council by lottery. This year's winner has been missing for fifteen years, but every official record says they signed in that morning.",
+      "The city library keeps a private reading room for disputed documents. Every member insists a missing book was never on the shelf, though they disagree about who borrowed it."
+    ],
+    "style": [
+      "A fair-play mystery with interviews, conflicting recollections, and clues the player can follow in any order.",
+      "A quiet coastal noir where old loyalties complicate the answers and careful observation pays off."
+    ],
+    "character_names": {
+      "male": ["Elias Venn", "Arthur Mercer", "Julian Pike", "Leon Bell"],
+      "female": ["June Gray", "Mara Baines", "Nina Sorrell", "Iris Keene"],
+      "nonbinary": ["Robin Vale", "Kit Calder", "Avery Penn", "Jules Rook"]
+    },
+    "backstory": [
+      "You spent five years indexing court records before noticing that several unrelated hearings all listed the same impossible witness. One of the documents carries your signature.",
+      "You used to run lost property at the ferry terminal. A locked case went unclaimed for years, until two strangers arrived with identical receipts on your last day.",
+      "Your first newspaper correction cost you your job. The source comes forward years later with proof that your original story was right, but wants help finding a missing friend before you publish it."
+    ],
+    "appearance": [
+      "An old canvas raincoat with a square of fresh fabric over the left pocket, and a watch set five minutes ahead.",
+      "Sleeves neatly rolled, a chipped silver pen clipped to the collar, and shoes scuffed from walking the same city beats."
+    ],
+    "location": [
+      "Harbor Exchange\nA pawnshop beside the ferry stairs, with thirty years of meticulously handwritten purchase ledgers.",
+      "The Ormond Hotel\nA nearly empty railway hotel whose peeling corridor numbers skip room seven.",
+      "Linden Reading Room\nA members-only library beneath an old courthouse, open late on the first Tuesday of each month."
+    ],
+    "opening": [
+      "The night clerk puts an unclaimed room key in your hand, then asks you to identify which of two identical signatures is yours.",
+      "On the last ferry out, a passenger asks you to hold their seat. Their newspaper is still warm when the crew tells you nobody else boarded."
+    ],
+    "skill": [
+      "Witness Interviewing\nBuild rapport, ask focused questions, and notice when accounts conflict.",
+      "Records Research\nTrace addresses, ownership, and timelines through archives and public records.",
+      "Scene Reconstruction\nCompare physical details and witness accounts to piece together the order of events."
+    ],
+    "npc": [
+      "Marian Dove\nA meticulous hotel manager who remembers everyone's coat but claims never to remember a face.",
+      "Lee Serrano\nA local records clerk quietly collecting copies of every document that disappears from the archive."
+    ],
+    "quest": [
+      "The Last Returned Book\nTrace a volume that was checked out a decade after the library closed.",
+      "Two Tickets to West Pier\nWork out why two ferry passengers used the same ticket number on the day only one arrived."
+    ],
+    "item": ["A pocket notebook with dated tabs and a folded street map in the back cover.", "A small reading magnifier in a case with a cracked clasp."]
+  },
+  "Cyberpunk/Futuristic": {
+    "aliases": ["cyberpunk", "futuristic", "future", "sci-fi", "science fiction", "near future", "space opera"],
+    "title": ["The Low Orbit Union", "Rain Over Junction Nine", "A Minute Outside the Network"],
+    "world": [
+      "In a city built around a space elevator, neighborhoods trade transit minutes instead of money. An overnight schedule update gives the poorest ward more time than the elevator has ever carried.",
+      "A coastal arcology rents its residents backup memories by the week. Tenants from unrelated buildings have started receiving the same memory of a block that was never built.",
+      "On a station divided between a shipping cooperative and a private port authority, the obsolete public address system starts announcing freight arrivals several days early."
+    ],
+    "style": [
+      "A neighborhood-scale cyberpunk story about maintenance crews, unions, and systems that work differently depending on who you are.",
+      "A hands-on futuristic adventure with grounded technology, strained public infrastructure, and room for small acts of solidarity."
+    ],
+    "character_names": {
+      "male": ["Cassian Holt", "Ren Okada", "Dario Voss", "Milo Kade"],
+      "female": ["Aya Calder", "Imani Vex", "Lea Kovac", "Sana Quill"],
+      "nonbinary": ["Sol Reyes", "Lux Sato", "Indigo Park", "Nyx Moreno"]
+    },
+    "backstory": [
+      "You maintained translation kiosks in the outer wards. After a city upgrade wiped the older dialects, you kept a working kiosk in your flat, and neighbors keep turning up to talk to it.",
+      "You were raised in a rotating group of station maintenance crews. Your apprentice badge now opens a sealed observation deck whose official demolition predates your birth.",
+      "You used to record memories for insurance cases. You quit when a client recognized a room in your own childhood that you had never described to anyone."
+    ],
+    "appearance": [
+      "A sun-bleached transit jacket with a patch from a retired line and an inexpensive wrist display held on by woven cord.",
+      "Layered work clothes with bright seam tape, one tinted lens, and an old mechanical badge polished by years of handling."
+    ],
+    "location": [
+      "Junction Nine\nA night market beneath decommissioned tram lines, powered by a utility district that thinks it is still daylight.",
+      "The Minute Exchange\nA converted ticket office where residents swap elevator time and leave handwritten requests for emergency rides.",
+      "Dock Twelve Commons\nA narrow public deck on an otherwise private station, with borrowed furniture and a remarkable view of the planet below."
+    ],
+    "opening": [
+      "Your morning train stops at a station that was removed from the map, where someone waits with a package addressed to your childhood nickname.",
+      "During a routine callout at a transit kiosk, it prints two receipts for the same trip, one stamped with a date thirty years in the past."
+    ],
+    "skill": [
+      "Drone Handling\nGuide inspection drones through cluttered spaces and interpret what their sensors pick up.",
+      "Interface Repair\nDiagnose everyday equipment faults and repair displays, controls, and accessible connectors.",
+      "Transit Routing\nUse schedules, service corridors, and neighborhood knowledge to find efficient routes through the city."
+    ],
+    "npc": [
+      "Nomi Cruz\nA tram dispatcher who keeps a paper timetable and knows exactly when its entries start diverging from the official feed.",
+      "Dex Osei\nA retired station rigger who teaches apprentices on equipment the port authority no longer stocks."
+    ],
+    "quest": [
+      "The Missing Platform\nFollow a stray maintenance ticket to a stop that no official route acknowledges.",
+      "Second Shift Sunrise\nLearn why the station's artificial dawn arrives early everywhere except one dormitory."
+    ],
+    "item": ["A palm-sized light with a clip, a magnetic base, and a replaceable battery.", "A rugged offline translator loaded with neighborhood slang and obsolete station signage."]
+  }
+}

@@ -24,6 +24,16 @@ class TTSSynthesisMetrics:
 
 
 @dataclass(frozen=True)
+class TTSSpeechPassage:
+    """One speaker's text within a single cloud synthesis request."""
+
+    text: str
+    speaker: str
+    voice: str
+    speed: float
+
+
+@dataclass(frozen=True)
 class TTSRequest:
     """A single text-to-speech synthesis request."""
 
@@ -34,3 +44,4 @@ class TTSRequest:
     metrics: TTSSynthesisMetrics | None = field(default=None, repr=False, compare=False)
     engine: str = LOCAL_TTS_ENGINE
     is_cancelled: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    passages: tuple[TTSSpeechPassage, ...] = ()

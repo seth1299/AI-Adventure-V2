@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QApplication, QTableWidget
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QTableWidget
 
 from ai_adventure.ui.wizards.new_game import NewGameWizard
 from ai_adventure.ui.common import _append_starter_suggestion_table_row
@@ -23,7 +23,6 @@ class WizardClearListTests(QtTestCase):
             (w.starter_item_suggestions_table,
              lambda: _append_starter_suggestion_table_row(w.starter_item_suggestions_table, "Item", "Lantern")),
             (w.starter_items_table, lambda: w._append_starter_item_row({"name": "Rope"})),
-            (w.economy_examples_table, lambda: w._append_economy_example_row({"item": "Bread", "base_units": 2})),
             (w.magic_traditions_table, lambda: w._append_magic_tradition_row({"name": "Arcane"})),
             (w.starting_spell_requests_table, lambda: w._append_starting_spell_request_row({})),
             (w.starting_spells_table, lambda: w._append_starting_spell_row({"name": "Light"})),
@@ -36,6 +35,38 @@ class WizardClearListTests(QtTestCase):
                 self.assertEqual(table.rowCount(), 0)
                 append()
                 self.assertEqual(table.rowCount(), 1)
+
+    def test_inventory_uses_short_add_label_and_preserves_legacy_economy_data(self):
+        w = self.wizard
+        self.assertFalse(any(label.text() == "Economy Notes:" for label in w.findChildren(QLabel)))
+        add = next(button for button in w.findChildren(QPushButton)
+                   if button.toolTip() == "Add the selected genre suggestion")
+        self.assertEqual(add.text(), "Add")
+        setup = w.build_setup()
+        examples = [{"name": "Bread", "value_base_units": 2}]
+        w.load_setup({**setup, "economy_examples": examples})
+        self.assertEqual(w.build_setup()["economy_examples"], examples)
+
+    def test_currency_picker_uses_saved_label_and_accepts_custom_names(self):
+        wizard = NewGameWizard(tts_enabled=False, currency_catalog={
+            "crown": {"name": "Crown", "plural_name": "Crowns", "value": 100},
+        })
+        self.addCleanup(wizard.close)
+        wizard._clear_currency_table()
+        base = wizard.currency_table.cellWidget(0, 0)
+        custom_index = base.findData(base.CUSTOM_DATA)
+        base.setCurrentIndex(custom_index)
+        base.activated.emit(custom_index)
+        base.lineEdit().setText("Penny")
+        wizard._append_currency_row({})
+        upper = wizard.currency_table.cellWidget(1, 0)
+        saved_index = upper.findData("Crown")
+        upper.setCurrentIndex(saved_index)
+        upper.activated.emit(saved_index)
+        self.assertEqual(wizard._currency_denominations_from_table(), [
+            {"name": "Penny", "plural_name": "Penny", "value": 1},
+            {"name": "Crown", "plural_name": "Crowns", "value": 100},
+        ])
 
     def test_clearing_locations_and_npcs_refreshes_dependent_choices(self):
         w = self.wizard

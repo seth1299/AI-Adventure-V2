@@ -68,6 +68,31 @@ class GeminiTravelAssessmentWorker(QRunnable):
         self.signals.completed.emit(result)
 
 
+class _WaitSafetySignals(QObject):
+    completed = Signal(str, object)
+
+
+class GeminiWaitSafetyWorker(QRunnable):
+    """Check the proposed wait privately without applying any changes."""
+
+    def __init__(self, request_id: str, packet: dict[str, Any], api_key_path: Path | None):
+        super().__init__()
+        self.request_id = request_id
+        self.packet = packet
+        self.api_key_path = api_key_path
+        self.signals = _WaitSafetySignals()
+
+    def run(self) -> None:
+        result = None
+        try:
+            if GeminiNarrationService is not None:
+                with benchmark_message(self.request_id, message_type="Wait Safety"):
+                    result = GeminiNarrationService(api_key_path=self.api_key_path).assess_wait_safety(self.packet)
+        except Exception:
+            LOGGER.warning("Could not confirm the proposed wait is safe.", exc_info=True)
+        self.signals.completed.emit(self.request_id, result)
+
+
 class GeminiStoryWorker(QObject):
     """Runs one Gemini story request away from the Qt UI thread."""
 

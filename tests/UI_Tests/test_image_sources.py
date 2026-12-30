@@ -16,6 +16,36 @@ from tests.qt_test_case import QtTestCase
 
 
 class NewGameImageSourceDialogTests(QtTestCase):
+    def test_reset_upload_clears_the_choice_and_allows_skipping(self):
+        request = VisualAssetRequest("player", "kit", "Kit", "A scout.")
+        upload = Mock(return_value=(True, ""))
+        reset = Mock(return_value=(True, ""))
+        skip = Mock()
+        dialog = NewGameImageSourceDialog(
+            [request], choose_file=upload, reset_upload=reset,
+            create_image=None, skip_image=skip,
+        )
+        self.addCleanup(dialog.deleteLater)
+        status, upload_button, _, skip_button = dialog._rows[request.asset_id]
+        reset_button = dialog._reset_buttons[request.asset_id]
+        self.assertFalse(reset_button.isEnabled())
+        with patch("ai_adventure.ui.image_sources.QFileDialog") as picker_type:
+            picker_type.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            picker_type.return_value.selectedFiles.return_value = ["portrait.png"]
+            upload_button.click()
+        self.assertTrue(reset_button.isEnabled())
+        self.assertEqual(skip_button.text(), "Keep Upload")
+        self.assertEqual(dialog.uploaded_requests(), [request])
+        reset_button.click()
+        reset.assert_called_once_with(request)
+        self.assertEqual(status.text(), "No image source selected")
+        self.assertEqual(dialog.uploaded_requests(), [])
+        self.assertFalse(reset_button.isEnabled())
+        self.assertEqual(skip_button.text(), "Skip for now")
+        dialog.continue_button.click()
+        skip.assert_called_once_with(request)
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
     def test_upload_can_be_replaced_or_switched_to_generation_before_next(self):
         request = VisualAssetRequest("player", "kit", "Kit", "A scout.")
         upload = Mock(return_value=(True, ""))

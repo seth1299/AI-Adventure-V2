@@ -13,6 +13,7 @@ from ai_adventure.ai import gemini_service as g
 from ai_adventure.ai import request_metrics as metrics
 from ai_adventure.ai.gemini_client import create_decisions_client, create_gemini_client
 from ai_adventure.ai.gemini_decisions import ask_decisions, yes_no
+from ai_adventure.application.story_turn_service import StoryTurnService
 from ai_adventure.visual_assets import GeminiVisualAssetService, VisualAssetRequest
 
 
@@ -62,6 +63,39 @@ class GeminiInteractionsTests(unittest.TestCase):
         client = self.client(responses, factory=create_decisions_client)
         patch("ai_adventure.ai.gemini_decisions.create_decisions_client", return_value=client).start()
 
+    def test_requested_trap_inspection_uses_saved_trap_state(self):
+        self.decisions_client([(200, lambda sent: decision_response(sent, {"action_1_check_required": 0.98}))] * 2)
+        service = g.GeminiNarrationService(g.GeminiSettings(api_key="unused"))
+        packet = {
+            "player_command": "Roll a D20 to inspect the chest for traps.",
+            "state": {"inventory": {"container_authority": [{
+                "name": "Iron Chest", "available": True,
+                "metadata": {"item_type": "Container", "container": {"is_trapped": False}},
+            }]}},
+        }
+        denied = service.plan_story_d20_tests(packet)
+        self.assertEqual(denied.checks, [])
+        self.assertIn("no trap", denied.dropped_events[0]["reason"])
+        self.assertIn("narrate finding no trap without a D20 test", g.build_gemini_story_prompt(packet))
+        narration = g.AiNarrationResult(narrative_text="You examine the chest.", suggested_events=[{
+            "type": "D20TestRequestedEvent", "payload": {"reason": "Look for a hidden trap"},
+        }])
+        self.assertEqual(g._drop_unwarranted_d20_test_events(narration, packet).suggested_events, [])
+
+        packet["state"]["inventory"]["container_authority"][0]["metadata"]["container"]["is_trapped"] = True
+        self.assertEqual(len(service.plan_story_d20_tests(packet).checks), 1)
+        self.assertNotIn("narrate finding no trap without a D20 test", g.build_gemini_story_prompt(packet))
+
+    def test_wait_safety_checks_full_duration_and_requires_high_confidence(self):
+        self.decisions_client([
+            (200, lambda sent: decision_response(sent, {"safe_wait": 0.97})),
+            (200, lambda sent: decision_response(sent, {"safe_wait": 0.6})),
+        ])
+        service = g.GeminiNarrationService(g.GeminiSettings(api_key="offline"))
+        self.assertTrue(service.assess_wait_safety({"location": "Home", "requested_minutes": 120}))
+        self.assertFalse(service.assess_wait_safety({"location": "Home", "requested_minutes": 2880}))
+        self.assertEqual(json.loads(self.requests[1][1]["input"])["requested_minutes"], 2880)
+
     def test_turn_batches_context_checks_and_action_dependencies_into_one_decision_request(self):
         self.decisions_client([(200, lambda sent: decision_response(sent, {
             "context_exploration": 0.91, "context_currency": 0.15,
@@ -69,13 +103,18 @@ class GeminiInteractionsTests(unittest.TestCase):
             "action_1_check_difficulty": "hard", "action_1_check_circumstance": "disadvantage",
             "action_1_save_required": 0.6, "action_2_check_required": 0.95,
             "action_2_check_attribute": "Dexterity", "dependency_2_0": "1_success",
+            "action_3_attack_required": 0.95, "action_3_attack_circumstance": "advantage",
         }))])
         packet = {
-            "player_command": "Search the cliff for herbs. On finding them, climb to the ledge.",
+            "player_command": (
+                "Search the cliff for herbs. On finding them, climb to the ledge. "
+                "Strike the sentry while my ally distracts them. What is my skill bonus?"
+            ),
             "player_actions": [
                 {"action_index": 1, "action_type": "do", "text": "Search the cliff for herbs."},
                 {"action_index": 2, "action_type": "do", "text": "On finding them, climb to the ledge."},
-                {"action_index": 3, "action_type": "ask_gm", "text": "What is my skill bonus?"},
+                {"action_index": 3, "action_type": "do", "text": "Strike the sentry while my ally distracts them."},
+                {"action_index": 4, "action_type": "ask_gm", "text": "What is my skill bonus?"},
             ],
             "state": {"skills": {"known_skills": [{"name": "Lore"}, {"name": "Foraging", "attribute": "Wisdom"}]},
                       "gm_secrets": {"active": [{"secret_id": "cliff_is_trapped", "details": "A rockfall trap."}]}},
@@ -83,18 +122,23 @@ class GeminiInteractionsTests(unittest.TestCase):
         result = g.GeminiNarrationService(g.GeminiSettings(api_key="unused", model="gemini-3.8-flash")).plan_story_d20_tests(packet)
         self.assertEqual(result.relevant_tags, ["exploration", "skill", "uncertainty"])
         self.assertEqual(result.conditions, [{"action_index": 2, "depends_on": 1, "outcome": "success"}])
-        self.assertEqual([check["action_index"] for check in result.checks], [1, 2])
-        first, second = result.checks
+        self.assertEqual([check["action_index"] for check in result.checks], [1, 2, 3])
+        first, second, third = result.checks
         self.assertEqual((first["test_kind"], first["skill_name"], first["attribute"], first["difficulty"]),
                          ("check", "Foraging", "Wisdom", "hard"))
-        self.assertTrue(first["disadvantage"])
         self.assertEqual(second["attribute"], "Dexterity")
         self.assertNotIn("skill_name", second)
+        self.assertEqual(third["test_kind"], "attack")
+        events = StoryTurnService.skill_plan_events(result)
+        self.assertEqual(
+            [(event["payload"]["advantage"], event["payload"]["disadvantage"]) for event in events],
+            [(False, True), (False, False), (True, False)],
+        )
         (request, sent), = self.requests
         self.assertEqual(request.url.path, "/v1beta/decisions")
         self.assertEqual(sent["model"], "gemini-decision-2")
         self.assertIn("cliff_is_trapped", sent["input"])
-        self.assertFalse(any(key.startswith("action_3_") for key in sent["questions"]))
+        self.assertFalse(any(key.startswith("action_4_") for key in sent["questions"]))
         self.assertNotIn("response_format", sent)
         record = self.records.call_args.args[0]
         (attempt,) = record["attempts"]

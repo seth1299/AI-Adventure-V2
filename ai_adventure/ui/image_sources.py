@@ -19,9 +19,13 @@ class NewGameImageSourceDialog(QDialog):
         parent: QWidget | None = None,
         image_directory: str = "",
         preview_path: Callable[[VisualAssetRequest], Path | None] | None = None,
+        reset_upload: Callable[[VisualAssetRequest], tuple[bool, str]] | None = None,
     ) -> None:
         super().__init__(parent)
         self._choose_file_callback = choose_file
+        self._reset_upload_callback = reset_upload
+        self._uploaded: set[str] = set()
+        self._reset_buttons: dict[str, QPushButton] = {}
         self._image_directory = image_directory
         self._preview_path = preview_path
         self._preview_labels: dict[str, ClickableImageLabel] = {}
@@ -113,6 +117,12 @@ class NewGameImageSourceDialog(QDialog):
         status = QLabel("No image source selected")
         status.setWordWrap(True)
         upload_button = QPushButton("Choose File to Upload")
+        reset_button = QPushButton("Reset Upload")
+        reset_button.setToolTip("Remove the image uploaded for this subject.")
+        reset_button.setVisible(self._reset_upload_callback is not None)
+        reset_button.setEnabled(False)
+        reset_button.clicked.connect(lambda: self._reset_upload(request))
+        self._reset_buttons[request.asset_id] = reset_button
         generate_button = (
             QCheckBox("Create an Image for me")
             if self._create_image_callback is not None
@@ -140,9 +150,9 @@ class NewGameImageSourceDialog(QDialog):
 
         buttons = _button_row(
             *(
-                [upload_button, generate_button, copy_button, skip_button]
+                [upload_button, reset_button, generate_button, copy_button, skip_button]
                 if generate_button is not None
-                else [upload_button, copy_button, skip_button]
+                else [upload_button, reset_button, copy_button, skip_button]
             )
         )
         frame_layout.addWidget(heading)
@@ -203,9 +213,34 @@ class NewGameImageSourceDialog(QDialog):
             Path(selected_files[0]),
         )
         if success:
+            self._uploaded.add(request.asset_id)
+            self._reset_buttons[request.asset_id].setEnabled(not self._started)
+            self._rows[request.asset_id][3].setText("Keep Upload")
             self._set_resolved(request, "Using uploaded image")
         else:
             self._set_status(request, message or "The image could not be stored.")
+
+    def uploaded_requests(self) -> list[VisualAssetRequest]:
+        """Return uploads still selected after the source choices settle."""
+        return [request for request in self._requests if request.asset_id in self._uploaded]
+
+    def _reset_upload(self, request: VisualAssetRequest) -> None:
+        asset_id = request.asset_id
+        if self._started or asset_id not in self._uploaded or self._reset_upload_callback is None:
+            return
+        success, message = self._reset_upload_callback(request)
+        if not success:
+            self._set_status(request, message or "The upload could not be reset.")
+            return
+        self._uploaded.discard(asset_id)
+        self._resolved.discard(asset_id)
+        self._available_images.discard(asset_id)
+        self._reset_buttons[asset_id].setEnabled(False)
+        self._rows[asset_id][3].setText("Skip for now")
+        if self._rows[asset_id][2] is not None:
+            self._rows[asset_id][2].setChecked(False)
+        has_preview = self._refresh_preview(request)
+        self._set_status(request, "Image available; kept unless replaced" if has_preview else "No image source selected")
 
     def _create_image(self, request: VisualAssetRequest) -> None:
         """Records a choice; paid work starts only after Next."""
@@ -262,6 +297,8 @@ class NewGameImageSourceDialog(QDialog):
         if request is None:
             return
         if status == "ready":
+            if asset_id in self._pending:
+                self._uploaded.discard(asset_id)
             self._pending.discard(asset_id)
             self._set_resolved(request, "Image ready")
             return
@@ -324,6 +361,8 @@ class NewGameImageSourceDialog(QDialog):
                     and self._rows[request.asset_id][2] is not None
                     and self._rows[request.asset_id][2].isChecked()]
         self._started = self._dispatching = True
+        for button in self._reset_buttons.values():
+            button.setEnabled(False)
         self.skip_all_button.setEnabled(False)
         self.create_all_button.setEnabled(False)
         self.continue_button.setEnabled(False)

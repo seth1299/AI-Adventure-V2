@@ -17,6 +17,17 @@ PLAYER_ACHIEVEMENT_RULE = (
     "an old achievement or award Player XP for individual rolls."
 )
 
+D20_OUTCOME_RULE = (
+    "The GM decides whether a test is warranted even when the player explicitly asks to roll. "
+    "Resolve trivial tasks directly when the character's established skill and conditions make the outcome clear. "
+    "A test measures the attempted action against conditions that already exist. Choose the relevant facts, "
+    "opposition, hazards, and possible findings before seeing the roll. Honor saved facts, including the "
+    "absence of a trap. Success can reveal an existing finding or accomplish the attempted action. "
+    "Failure can miss an existing finding or cause a setback grounded in the attempt. Neither result, "
+    "even an extreme one, creates a trap, enemy, clue, loot, or secret retroactively. A capable inspection "
+    "of an established trap-free chest finds no trap without a roll."
+)
+
 STATS_RULE = (
     "Six attributes use floor((score-10)/2) modifiers. A d20 test is an app-rolled "
     "d20 + attribute modifier + at most one existing relevant skill's level (+1 per level). "
@@ -26,8 +37,12 @@ STATS_RULE = (
     "For locating or gathering wild plants, choose known Foraging rather than Investigation or Perception when applicable. "
     "Untrained tests have zero skill bonus and never automatically learn a skill. "
     "Checks, attacks, and saves all compare totals to DC; natural 1 and 20 are not automatic outcomes. "
-    "Advantage/disadvantage use two fair dice, do not stack, and cancel each other. "
+    "Give the player situational Advantage or Disadvantage on a check, attack, or save when an established circumstance materially helps or hinders that test. "
+    "In each D20TestRequestedEvent, set advantage=true to roll two d20s and keep the higher, or disadvantage=true to keep the lower. "
+    "Set both flags false for ordinary circumstances or when both would apply. Multiple sources do not stack. "
+    "The app adds modifiers once to the kept roll. Do not also change the DC for the same circumstance. "
     "DCs: trivial 5, easy 10, moderate 15, hard 20, very hard 25, extreme 30. "
+    + D20_OUTCOME_RULE + " "
     "Request tests only for meaningful uncertainty and consequences, before narrating the outcome; "
     "use authoritative resolved tests, do not request duplicate checks, and never reroll them. Fighting is narrative: "
     "no initiative, turns, encounter engine, armor ratings, damage dice, or enemy stat blocks. "

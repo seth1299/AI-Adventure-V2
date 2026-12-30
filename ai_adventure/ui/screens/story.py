@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import re
+from PySide6.QtCore import QThreadPool
 
 from ai_adventure.audio.gemini_tts_pacing import GEMINI_TTS_PACER
 from ai_adventure.audio.narration_cache import NarrationCache
 from ai_adventure.audio.tts_settings import GEMINI_TTS_MODELS, normalize_tts_engine
 from ai_adventure.container_flow import ContainerFlowError
-from ai_adventure.suggested_actions import compose_action_prompt
+from ai_adventure.suggested_actions import compose_action_prompt, filter_repeated_pickups, strip_terminal_turn_prompt
 from ai_adventure.survival import SURVIVAL_METERS
 from ai_adventure.application.travel_service import complete_safe_travel, current_assessment
+from ai_adventure.application.wait_service import MAX_WAIT_MINUTES, complete_safe_wait, wait_context
 from ai_adventure.turn_actions import TurnAction, action_packet, action_text
 from ai_adventure.ui.action_queue import ActionQueueDialog, action_selector
 
@@ -18,6 +20,7 @@ from ai_adventure.ui.widgets.location_image_panel import LocationImagePanel
 from ai_adventure.ui.workers.gemini import (
     GeminiD20TestPlanWorker as _GeminiD20TestPlanWorker,
     GeminiStoryWorker as _GeminiStoryWorker,
+    GeminiWaitSafetyWorker,
 )
 
 
@@ -68,6 +71,7 @@ class StoryScreen(RepositoryBackedWidget):
         self._gemini_worker: QObject | None = None
         self._pending_d20_test_event_results: list[Any] = []
         self._pending_travel_request: dict[str, Any] | None = None
+        self._pending_wait: tuple[str, SaveRepository, dict] | None = None
         self._pending_conversation_mode = "live_game"
         self._pending_player_actions: list[TurnAction] = []
         self._action_queue: list[TurnAction] = []
@@ -170,6 +174,8 @@ class StoryScreen(RepositoryBackedWidget):
         self.continue_button.setToolTip("Ask the GM to expand the latest response.")
         self.continue_button.clicked.connect(self._continue_story_response)
         self.continue_button.setEnabled(False)
+        self.wait_button = QPushButton("Wait…")
+        self.wait_button.clicked.connect(self._request_wait)
 
         input_row = QHBoxLayout()
         input_row.addWidget(QLabel("Action"))
@@ -178,6 +184,7 @@ class StoryScreen(RepositoryBackedWidget):
         input_row.addWidget(self.submit_button)
         input_row.addWidget(self.queue_button)
         input_row.addWidget(self.continue_button)
+        input_row.addWidget(self.wait_button)
 
         layout = QVBoxLayout()
         conversation_toolbar = QHBoxLayout()
@@ -216,6 +223,9 @@ class StoryScreen(RepositoryBackedWidget):
     def set_repository(self, repository: SaveRepository | None) -> None:
         """Sets the active save and clears any stale narration reveal state."""
 
+        if self._pending_wait is not None:
+            self._pending_wait = None
+            self._set_waiting_for_gm(False)
         self._clear_story_reveal_state()
         self._clear_conversation_messages()
         self._history_start_id = None
@@ -378,7 +388,7 @@ class StoryScreen(RepositoryBackedWidget):
                     footer = "\n".join(f"- {action['label']}" for action in actions)
                     if visible_content.endswith(footer):
                         before_choices = visible_content[:-len(footer)].rstrip()
-                        visible_content = before_choices.rsplit("\n\n", 1)[0]
+                        visible_content = strip_terminal_turn_prompt(before_choices)
                 if not visible_content:
                     continue
                 mode = "out_of_game" if kind == "story_oog" else "live_game"
@@ -562,6 +572,7 @@ class StoryScreen(RepositoryBackedWidget):
                 and bool(message_id)
                 and repository is not None
                 and repository.has_message_snapshot(message_id)
+                and not repository.event_receipt(message_id, "local_wait")
                 and not self._waiting_for_gm
             )
             identity = (role, mode, entry_id)
@@ -1168,7 +1179,10 @@ class StoryScreen(RepositoryBackedWidget):
                     recording = NarrationCache(
                         repository.db_path, str(history_entry.get("message_id") or ""), history_entry_id
                     )
-                playback_text = str(history_entry.get("content", text))
+                playback_text = (
+                    self._story_entry_prose(history_entry) if use_gemini and history_entry.get("kind") == "story"
+                    else str(history_entry.get("content", text))
+                )
                 raw_cues = history_entry.get("sound_effect_cues", [])
                 if isinstance(raw_cues, list):
                     playback_sound_effect_cues = [
@@ -1213,6 +1227,7 @@ class StoryScreen(RepositoryBackedWidget):
             or str(latest_ai.get("kind", "")).casefold() != "story"
             or str(latest_ai.get("message_id", "")).strip() != str(message_id).strip()
             or not repository.has_message_snapshot(message_id)
+            or repository.event_receipt(message_id, "local_wait")
         ):
             return
 
@@ -1336,9 +1351,12 @@ class StoryScreen(RepositoryBackedWidget):
             and not self._waiting_for_gm and not self._initial_generation_pending
             and self._revealing_story_id is None
         )
-        self.suggested_actions_box.setVisible(visible)
         if not visible:
+            self.suggested_actions_box.hide()
             return
+        if message_id := entry.get("message_id"):
+            actions = filter_repeated_pickups(actions, repository.list_mechanical_events(message_id=message_id))
+        self.suggested_actions_box.setVisible(bool(actions))
         style = repository.get_setting("ai.narration_style", "second_person_limited")
         player_name = repository.get_setting("player_name", "")
         for index, action in enumerate(actions[:4]):
@@ -1373,6 +1391,62 @@ class StoryScreen(RepositoryBackedWidget):
         self.player_input.setText(command)
         self.player_input.setCursorPosition(len(command))
         self.player_input.setFocus()
+
+    def _request_wait(self) -> None:
+        repository = self.repository()
+        if repository is None or not self.wait_button.isEnabled():
+            return
+        minutes, accepted = QInputDialog.getInt(
+            self, "Wait", "Minutes to wait (60 = 1 hour, 1,440 = 1 day)",
+            60, 1, MAX_WAIT_MINUTES,
+        )
+        if not accepted or self.repository() is not repository or not self.wait_button.isEnabled():
+            return
+        try:
+            packet = wait_context(repository, minutes)
+        except Exception:
+            LOGGER.exception("Could not read the current scene for a wait.")
+            self._handle_persistence_failure()
+            return
+        if packet is None:
+            QMessageBox.information(self, "Wait Unavailable", "You cannot safely wait in your current condition or scene.")
+            return
+        request_id = repository.create_message_id()
+        worker = GeminiWaitSafetyWorker(request_id, packet, self.api_key_path)
+        worker.signals.completed.connect(self._finish_wait)
+        self._pending_wait = request_id, repository, packet
+        self._set_waiting_for_gm(True)
+        QThreadPool.globalInstance().start(worker)
+
+    @Slot(str, object)
+    def _finish_wait(self, request_id: str, safe: object) -> None:
+        pending = self._pending_wait
+        if pending is None or pending[0] != request_id:
+            return
+        _, repository, packet = pending
+        self._pending_wait = None
+        self._set_waiting_for_gm(False)
+        if self.repository() is not repository:
+            return
+        if safe is not True:
+            message = (
+                "The Game Master could not verify safety. Try again when Gemini is available."
+                if safe is None else
+                "The Game Master could not establish that this scene is safe for the full wait."
+            )
+            QMessageBox.information(self, "Wait Unavailable", message)
+            return
+        try:
+            completed = complete_safe_wait(repository, packet, message_id=request_id)
+        except Exception:
+            LOGGER.exception("Could not persist the wait.")
+            self._handle_persistence_failure()
+            return
+        if not completed:
+            QMessageBox.information(self, "Wait Unavailable", "The scene changed while checking safety. Try again.")
+            return
+        self.refresh()
+        self.notify_repository_changed()
 
     def submit_travel_request(
         self,
@@ -1737,7 +1811,7 @@ class StoryScreen(RepositoryBackedWidget):
 
         if not is_out_of_game and latest_story is not None and self._reveal_story_with_narration(
             int(latest_story["id"]),
-            str(latest_story.get("content", "")),
+            self._story_entry_audio_text(latest_story),
             latest_story.get("sound_effect_cues", []),
             latest_story.get("speaker_cues", []),
             message_id=str(latest_story.get("message_id") or ""),
@@ -1787,6 +1861,7 @@ class StoryScreen(RepositoryBackedWidget):
                 conversation_mode="out_of_game" if is_out_of_game else "live_game",
                 message=(
                     "No Gemini API key is configured yet. "
+                    "Open Gemini API Key in Main Menu Settings. "
                     "This action was recorded successfully."
                 ),
             )
@@ -1881,6 +1956,13 @@ class StoryScreen(RepositoryBackedWidget):
         self.submit_button.setEnabled(can_submit)
         self.action_combo.setEnabled(can_submit)
         self.queue_button.setEnabled(can_submit)
+        repository = self.repository()
+        survival_enabled = repository is not None and repository.get_setting("survival.enabled", False) is True
+        self.wait_button.setEnabled(can_submit and not is_out_of_game and not survival_enabled and is_ai_enabled())
+        self.wait_button.setToolTip(
+            "Wait is unavailable while Hunger, Thirst, and Energy are tracked." if survival_enabled else
+            "Choose how long to wait. The Game Master checks whether the full wait is safe."
+        )
         self._refresh_suggested_action_buttons()
 
         if self._waiting_for_gm:
@@ -1954,7 +2036,7 @@ class StoryScreen(RepositoryBackedWidget):
                     sound_manager=self.sound_manager,
                     narration_player=self.narration_player,
                 )
-                content = str(entry.get("content", ""))
+                content = self._story_entry_audio_text(entry)
                 sound_effect_cues = entry.get("sound_effect_cues", [])
                 speaker_cues = entry.get("speaker_cues", [])
                 story_id = _safe_int(entry.get("id"), -1)
@@ -1976,6 +2058,19 @@ class StoryScreen(RepositoryBackedWidget):
                     recording=self._story_recording(story_id, message_id),
                 )
         return False
+
+    @staticmethod
+    def _story_entry_prose(entry: dict[str, Any]) -> str:
+        text = str(entry.get("content", ""))
+        footer = "\n".join(f"- {action['label']}" for action in entry.get("suggested_actions", []))
+        if footer and text.endswith("\n" + footer):
+            text = text[: -len(footer)].rstrip()
+        return strip_terminal_turn_prompt(text)
+
+    def _story_entry_audio_text(self, entry: dict[str, Any]) -> str:
+        if self._story_recording(int(entry["id"]), str(entry.get("message_id") or "")) is not None:
+            return self._story_entry_prose(entry)
+        return str(entry.get("content", ""))
 
     def _narrate_text(
         self,
@@ -2049,20 +2144,22 @@ class StoryScreen(RepositoryBackedWidget):
         self._story_reveal_generation += 1
         reveal_generation = self._story_reveal_generation
         self.refresh()
+        recording = self._story_recording(story_id, message_id)
 
         if self._narrate_text(
             text,
             story_id=story_id,
             sound_effect_cues=sound_effect_cues,
             speaker_cues=speaker_cues,
-            recording=self._story_recording(story_id, message_id),
+            recording=recording,
         ):
             QTimer.singleShot(
-                STORY_REVEAL_STALL_TIMEOUT_MS,
+                60_000 if recording is not None else STORY_REVEAL_STALL_TIMEOUT_MS,
                 self,
                 lambda: self._recover_stalled_story_reveal(
                     story_id,
                     reveal_generation,
+                    stop_pending_audio=recording is not None,
                 ),
             )
             return True
@@ -2115,6 +2212,8 @@ class StoryScreen(RepositoryBackedWidget):
         self,
         story_id: int,
         reveal_generation: int,
+        *,
+        stop_pending_audio: bool = False,
     ) -> None:
         """Shows the saved story if narration starts but never reveals chunks."""
 
@@ -2132,6 +2231,8 @@ class StoryScreen(RepositoryBackedWidget):
             "showing the saved story text.",
             story_id,
         )
+        if stop_pending_audio and self.narration_player is not None:
+            self.narration_player.stop()
         self._clear_story_reveal_state()
         if self._initial_generation_pending:
             self.set_initial_generation_pending(False)

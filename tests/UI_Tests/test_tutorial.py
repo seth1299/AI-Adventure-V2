@@ -230,14 +230,14 @@ class TutorialTests(QtTestCase):
                     dialog.reject()
 
         def cancel_chooser(dialog):
-            overlay = self.overlay(controller, title="Start From Scratch or Load Template", host=dialog)
-            self.assertEqual(len(overlay._targets), 2)
+            overlay = self.overlay(controller, title="Simple, Advanced, or Load Template", host=dialog)
+            self.assertEqual(len(overlay._targets), 3)
             QTest.keyClick(overlay.forward, Qt.Key.Key_Escape)
             self.assertIs(self.app.activeModalWidget(), dialog)
             QTest.keyClick(dialog, Qt.Key.Key_Escape)
 
         QTimer.singleShot(0, lambda: in_chooser(cancel_chooser))
-        self.assertEqual(window._choose_new_game_template_setup(), (False, None, None))
+        self.assertEqual(window._choose_new_game_template_setup(), (None, None, None))
         self.assertEqual(errors, [])
 
         visited = []
@@ -264,13 +264,20 @@ class TutorialTests(QtTestCase):
 
         def choose_scratch(dialog):
             QTimer.singleShot(0, inspect_wizard)
-            next(button for button in dialog.findChildren(QPushButton) if button.text() == "Start From Scratch").click()
+            next(button for button in dialog.findChildren(QPushButton) if button.text() == "Advanced").click()
 
         QTimer.singleShot(0, lambda: in_chooser(choose_scratch))
         window.start_new_game_wizard()
         self.assertEqual(errors, [])
         self.assertEqual(visited, ["wizard"])
         self.assertIn("new_game_choice.scratch", controller.progress.used_targets)
+
+        def choose_simple(dialog):
+            next(button for button in dialog.findChildren(QPushButton) if button.text() == "Simple").click()
+
+        QTimer.singleShot(0, lambda: in_chooser(choose_simple))
+        self.assertEqual(window._choose_new_game_template_setup(), ("simple", None, None))
+        self.assertEqual(errors, [])
 
         def choose_template(dialog):
             next(button for button in dialog.findChildren(QPushButton) if button.text() == "Load Template").click()
@@ -286,7 +293,7 @@ class TutorialTests(QtTestCase):
             patch.object(QInputDialog, "getItem", return_value=("Original", True)),
             patch.object(window, "_template_setup_with_available_title", return_value=setup),
         ):
-            self.assertEqual(window._choose_new_game_template_setup(), (True, setup, "Original"))
+            self.assertEqual(window._choose_new_game_template_setup(), ("advanced", setup, "Original"))
         self.assertEqual(errors, [])
         self.assertIn("new_game_choice.load_template", controller.progress.used_targets)
 

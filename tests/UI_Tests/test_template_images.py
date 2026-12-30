@@ -41,9 +41,17 @@ class TemplateImageTests(QtTestCase):
             original = source.read_bytes()
             window = SimpleNamespace(game_shell=SimpleNamespace(visual_asset_coordinator=coordinator),
                                      app_paths=SimpleNamespace(new_game_templates_path=path))
-            success, message = MainWindow._upload_new_game_image(window, repository, request, source)
+            success, message = coordinator.upload_initial_image(repository, request, source)
             self.assertTrue(success, message)
-            self.assertTrue(MainWindow._upload_new_game_image(window, repository, item_request, source)[0])
+            self.assertFalse(load_new_game_templates(path)[0].setup["template_images"])
+            self.assertTrue(coordinator.reset_initial_upload(repository, request)[0])
+            self.assertFalse(AssetGenerationService.target_path(repository, request, coordinator.images_dir).exists())
+            self.assertEqual(repository.get_visual_asset_by_id(request.asset_id)["status"], "skipped")
+            self.assertEqual(source.read_bytes(), original)
+            self.assertTrue(coordinator.upload_initial_image(repository, request, source)[0])
+            self.assertTrue(coordinator.upload_initial_image(repository, item_request, source)[0])
+            MainWindow._retain_new_game_template_image(window, repository, request)
+            MainWindow._retain_new_game_template_image(window, repository, item_request)
             self.assertEqual(source.read_bytes(), original)
             loaded = load_new_game_templates(path)[0].setup
             attachments = loaded["template_images"]

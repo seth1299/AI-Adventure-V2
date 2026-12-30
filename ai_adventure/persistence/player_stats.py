@@ -46,11 +46,12 @@ class PlayerStatsRepository:
     def record_d20_test(self, **test: Any) -> dict[str, Any]:
         test.setdefault("survival_modifier", 0)
         test.setdefault("survival_values", {})
+        test.setdefault("roll_mode", "")
         with self._connect() as connection:
             previous = connection.execute("SELECT * FROM d20_tests WHERE request_id = ?", (test["request_id"],)).fetchone()
             if previous is not None:
                 return _d20_record(previous)
-            keys = ("attribute", "test_kind", "attribute_modifier", "skill_bonus", "reason", "message_id", "request_id", "skill_name", "level", "bonus", "roll", "total", "dc", "outcome", "survival_modifier")
+            keys = ("attribute", "test_kind", "attribute_modifier", "skill_bonus", "reason", "message_id", "request_id", "skill_name", "level", "bonus", "roll", "total", "dc", "outcome", "survival_modifier", "roll_mode")
             connection.execute(
                 f"INSERT INTO d20_tests ({', '.join(keys)}, rolls_json, survival_values_json, created_at) VALUES ({', '.join('?' for _ in keys)}, ?, ?, ?)",
                 tuple(test[k] for k in keys) + (json.dumps(test["rolls"]), json.dumps(test["survival_values"]), datetime.now().isoformat(timespec="seconds")),

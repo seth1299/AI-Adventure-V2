@@ -833,6 +833,8 @@ def _append_currency_table_row(
     table: QTableWidget,
     denomination: dict[str, Any],
     remove_callback: Callable[[QPushButton], None],
+    *,
+    name_options: list[str] | None = None,
 ) -> None:
     """Adds one editable currency denomination row to table."""
 
@@ -842,7 +844,12 @@ def _append_currency_table_row(
 
     name = str(denomination.get("name", ""))
     plural_name = str(denomination.get("plural_name", ""))
-    name_input = _table_line_edit(name)
+    name_input = (
+        _CatalogComboBox(name_options, name, placeholder="Choose or type a currency")
+        if name_options is not None else _table_line_edit(name)
+    )
+    if isinstance(name_input, _CatalogComboBox) and name and name_input.text() != name:
+        name_input.setEditText(name)
     plural_name_input = _table_line_edit(plural_name)
     value_input = _table_spin_box(1, 1_000_000_000)
     if "value" in denomination:
@@ -908,7 +915,7 @@ def _currency_denominations_from_table(table: QTableWidget) -> list[dict[str, An
         name_widget = table.cellWidget(row, 0)
         plural_widget = table.cellWidget(row, 1)
         value_widget = table.cellWidget(row, 2)
-        name = name_widget.text().strip() if isinstance(name_widget, QLineEdit) else ""
+        name = name_widget.text().strip() if isinstance(name_widget, (QLineEdit, _CatalogComboBox)) else ""
 
         if not name:
             continue

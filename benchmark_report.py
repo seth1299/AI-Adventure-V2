@@ -62,7 +62,7 @@ def read_records(
                 continue
             if session_id is not None and record.get("session_id") != session_id:
                 continue
-            if tts_only and record.get("operation") != "_generate_tts_chunk":
+            if tts_only and record.get("operation") not in {"_generate_tts_chunk", "_generate_tts_audio"}:
                 continue
             records.append(record)
     return records, malformed

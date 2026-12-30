@@ -22,6 +22,7 @@ class GeminiContractTests(unittest.TestCase):
         )
         event = {"type": "D20TestRequestedEvent", "payload": {
             "attribute": "Strength", "test_kind": "check", "reason": "Climb the cliff", "dc": 15,
+            "advantage": True, "disadvantage": False,
         }}
         for for_api in (False, True):
             schema = g.build_story_response_schema(packet, for_api=for_api)
@@ -30,6 +31,10 @@ class GeminiContractTests(unittest.TestCase):
             self.assertEqual(g._json_schema_shape_errors(response, schema), [])
             self.assertNotIn("SkillCheckRequestedEvent", json.dumps(schema))
             self.assertNotIn("skill_description", json.dumps(schema["properties"]["events"]["items"]))
+            missing_roll_flags = {**event, "payload": {
+                key: value for key, value in event["payload"].items() if key not in {"advantage", "disadvantage"}
+            }}
+            self.assertTrue(g._json_schema_shape_errors({**response, "events": [missing_roll_flags]}, schema))
             invalid = {**response, "events": [{**event, "type": "SkillCheckRequestedEvent"}]}
             self.assertTrue(g._json_schema_shape_errors(invalid, schema))
         plan = {"checks": [event["payload"]], "relevant_tags": []}

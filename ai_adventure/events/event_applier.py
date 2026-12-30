@@ -1167,8 +1167,11 @@ class EventApplier:
         disadvantage = payload.get("disadvantage", False)
         if type(advantage) is not bool or type(disadvantage) is not bool:
             return _invalid(event_type, payload, "Advantage/disadvantage must be booleans.")
-        rolls = [self.rng.randint(1, 20) for _ in range(2 if advantage != disadvantage else 1)]
-        roll = max(rolls) if advantage and not disadvantage else min(rolls)
+        roll_mode = "normal"
+        if advantage != disadvantage:
+            roll_mode = "advantage" if advantage else "disadvantage"
+        rolls = [self.rng.randint(1, 20) for _ in range(1 if roll_mode == "normal" else 2)]
+        roll = max(rolls) if roll_mode == "advantage" else min(rolls)
         modifier = self.repository.player_stats()["modifiers"][attribute]
         level = int(skill["level"]) if skill else 0
         survival = self.repository.survival_status()
@@ -1179,7 +1182,7 @@ class EventApplier:
                     "bonus": modifier + level + survival_modifier,
                     "survival_modifier": survival_modifier,
                     "survival_values": {meter: survival[meter] for meter in SURVIVAL_METERS} if survival["enabled"] else {},
-                    "roll": roll, "rolls": rolls, "total": total, "dc": dc,
+                    "roll": roll, "rolls": rolls, "roll_mode": roll_mode, "total": total, "dc": dc,
                     "outcome": "success" if total >= dc else "failure", "reason": reason,
                     "message_id": self.message_id or "", "request_id": source}
         with self.repository.transaction():

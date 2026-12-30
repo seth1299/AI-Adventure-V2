@@ -38,6 +38,31 @@ class ContainerFlowError(ValueError):
     """An inconsistent container turn must be repaired rather than committed."""
 
 
+def is_trap_free_inspection(command: str, inventory: dict) -> bool:
+    """Identify a trap-only inspection of one accessible, recorded container."""
+    match = re.search(
+        r"\b(?:inspect|check|search|examine)\s+(?:(?:the|my|a|an)\s+)?([\w' -]+?)\s+for\s+"
+        r"(?:any\s+)?traps?\s*[.?!]?\s*$",
+        command.casefold(),
+    )
+    if not match or re.search(r"\b(?:and|then|ask|tell|convince|persuade)\b|;", command[:match.start()], re.IGNORECASE):
+        return False
+    target = match[1].strip()
+    if re.search(r"\b(?:and|or|then)\b", target):
+        return False
+    containers = [
+        item for item in inventory.get("container_authority", inventory.get("items", []))
+        if isinstance(item, dict) and item.get("available", True)
+        and isinstance(item.get("metadata", {}).get("container"), dict)
+    ]
+    exact = [item for item in containers if str(item.get("name", "")).strip().casefold() == target]
+    matching = exact or [
+        item for item in containers
+        if re.search(rf"(?<!\w){re.escape(target)}(?!\w)", str(item.get("name", "")).casefold())
+    ]
+    return len(matching) == 1 and matching[0]["metadata"]["container"].get("is_trapped") is False
+
+
 def normalize_empty_container_payloads(response: Any) -> None:
     """Accept unambiguous empty placeholders before checking the story contract."""
     events = response.get("events") if isinstance(response, dict) else None

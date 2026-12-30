@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from ai_adventure.bundled_images import adventure_genre_label
 from ai_adventure.timed_events import TIMED_EVENT_RULE
+from ai_adventure.calendar_system import STATUS_ELAPSED_TIME_RULE
+from ai_adventure.audio.tts_settings import GEMINI_TTS_CAST_RULE, GEMINI_TTS_MODELS
 from ai_adventure.skills.books import SKILL_BOOK_RULE
 from ai_adventure.deadlines import DEADLINE_RULE
 
@@ -941,8 +943,9 @@ class AiContextBuilder:
                             "this player command from those authoritative results. "
                             "Do not request duplicate checks for those skills. Low "
                             "failed rolls should create real setbacks or costs; very "
-                            "high successful rolls should produce a cleaner, richer, "
-                            "faster, or more advantageous result. Never mention dice "
+                            "high successful rolls can improve speed or quality within "
+                            "the established scene and action. Preserve existing facts, "
+                            "including an established absence of traps, clues, or loot. Never mention dice "
                             "or roll numbers in player-facing narration."
                         ),
                         "xp_rule": SKILL_TRAINING_RULE + " " + SKILL_TRAINING_SOURCE_RULE,
@@ -1302,10 +1305,8 @@ class AiContextBuilder:
             ],
             "response_contract": {
                 "response": (
-                    "Required string. Player-facing narration only. Do not include "
-                    "'What do you do now?' or any tense/person-specific "
-                    "end-of-turn prompt; the Python application displays that "
-                    "separately based on narration tense and style. Resolve the player's "
+                    "Required string. Player-facing narration only. End at a natural handoff "
+                    "without asking what the player does next. Resolve the player's "
                     "submitted action instead of ending by restating the action, "
                     "intent, or search target. When the player asks an NPC to answer, "
                     "explain, reply, or tell their story, include the information that "
@@ -1347,6 +1348,8 @@ class AiContextBuilder:
                     "and use different IDs for different speakers. Return [] when only "
                     "the narrator speaks or for out_of_game. Python owns bubble "
                     "splitting, final installed voice assignment, and persistence."
+                    + (" " + GEMINI_TTS_CAST_RULE
+                       if state.settings.values.get("audio.tts_engine") in GEMINI_TTS_MODELS else "")
                 ),
                 "conversation_mode": (
                     "conversation_mode is selected explicitly by the player in the UI "
@@ -1375,6 +1378,7 @@ class AiContextBuilder:
                     "payload containing only minutes_passed. If narration introduces "
                     "rain, snow, fog, or any other different current weather, set "
                     "weather to that actual condition instead of AUTO or the old value."
+                    + " " + STATUS_ELAPSED_TIME_RULE
                     + (" " + SURVIVAL_RULE if state.settings.values.get("survival.enabled") is True else "")
                 ),
                 "d20_tests": STATS_RULE,

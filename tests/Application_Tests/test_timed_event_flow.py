@@ -10,11 +10,40 @@ from ai_adventure.ai.gemini_service import (
 )
 from ai_adventure.application.new_game_service import NewGameService
 from ai_adventure.application.story_turn_service import StoryTurnService
+from ai_adventure.application.wait_service import complete_safe_wait, wait_context
 from ai_adventure.new_game_setup import normalize_new_game_setup, build_new_game_setup_packet
 from ai_adventure.persistence.save_repository import SaveRepository
 
 
 class TimedEventFlowTests(unittest.TestCase):
+    def test_approved_wait_advances_exact_time_and_rejects_stale_or_survival_context(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = SaveRepository.create_new_save(Path(directory), "Safe wait")
+            repo.set_state_value("location", "Home")
+            repo.set_state_value("weather", "Clear")
+            repo.set_current_calendar_minute(480)
+            repo.upsert_timed_event(name="Bread", location="Home", ready_at_minute=600, next_state="Ready")
+            packet = wait_context(repo, 1500)
+            repo.set_setting("survival.enabled", True)
+            self.assertIsNone(wait_context(repo, 1500))
+            self.assertFalse(complete_safe_wait(repo, packet, message_id="wait"))
+            repo.set_setting("survival.enabled", False)
+            repo.set_state_value("weather", "Storm")
+            self.assertFalse(complete_safe_wait(repo, packet, message_id="wait"))
+            self.assertEqual(repo.get_current_calendar_minute(), 480)
+            self.assertEqual(repo.list_history(kinds=("player", "story")), [])
+
+            packet = wait_context(repo, 1500)
+            self.assertTrue(complete_safe_wait(repo, packet, message_id="wait"))
+            self.assertTrue(complete_safe_wait(repo, packet, message_id="wait"))
+            self.assertEqual(repo.get_current_calendar_minute(), 1980)
+            self.assertEqual(repo.get_state_value("location"), "Home")
+            self.assertEqual(repo.get_state_value("weather"), "Storm")
+            self.assertEqual(repo.list_timed_events()[0]["state"], "Ready")
+            self.assertEqual(len(repo.list_history(kinds=("player", "story"))), 2)
+            statuses = [event for event in repo.list_mechanical_events() if event["event_type"] == "StatusUpdatedEvent"]
+            self.assertEqual(len(statuses), 1)
+
     def test_conflicting_timer_rolls_back_the_whole_wait_and_visit_turn(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = SaveRepository.create_new_save(Path(directory), "Conflicting timer")

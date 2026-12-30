@@ -29,7 +29,7 @@
           "id": "settings_and_help",
           "title": "Settings and Help",
           "targets": ["settings", "help"],
-          "text": "Settings opens the app’s appearance and audio preferences. Help has the tutorial text and a switch for automatic tips."
+          "text": "Settings opens appearance and audio preferences and lets you manage the Gemini API key. Help has the tutorial text and a switch for automatic tips."
         }
       ]
     },
@@ -40,9 +40,9 @@
       "cards": [
         {
           "id": "setup_options",
-          "title": "Start From Scratch or Load Template",
-          "targets": ["scratch", "load_template"],
-          "text": "Choose Start From Scratch for a blank setup, or Load Template to reuse details you saved earlier. You can edit the setup before starting.",
+          "title": "Simple, Advanced, or Load Template",
+          "targets": ["simple", "scratch", "load_template"],
+          "text": "Choose Simple to describe a premise and start quickly, Advanced for detailed customization, or Load Template to edit a saved setup.",
           "build": "standard"
         }
       ]

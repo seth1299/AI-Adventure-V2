@@ -739,7 +739,7 @@ class ContextBuilderTests(unittest.TestCase):
             packet["state"]["currency"]["transaction_rule"],
         )
         self.assertIn(
-            "Do not include 'What do you do now?'",
+            "without asking what the player does next",
             packet["response_contract"]["response"],
         )
         self.assertIn(

@@ -83,6 +83,21 @@ def write_api_key(path: Path | str, api_key: str) -> Path:
     return key_path
 
 
+def has_accepted_terms(path: Path | str, terms_text: str) -> bool:
+    """Checks for a local receipt covering the current terms."""
+
+    try:
+        receipt = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(receipt, dict)
+        and receipt.get("terms_version") == TERMS_VERSION
+        and receipt.get("terms_sha256") == hashlib.sha256(terms_text.encode("utf-8")).hexdigest()
+        and bool(receipt.get("accepted_at_utc"))
+    )
+
+
 def record_terms_acceptance(path: Path | str, terms_text: str) -> Path:
     """Writes a local receipt for the exact terms the user accepted.
 

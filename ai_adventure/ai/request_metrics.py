@@ -81,7 +81,7 @@ def message_type_for_operation(operation: str) -> str:
         return "New Game Setup"
     if operation == "generate":
         return "Image Generation"
-    if operation == "_generate_tts_chunk":
+    if operation == "_generate_tts_audio":
         return "Speech Generation"
     if operation == "_decide_image_reuse":
         return "Image Reuse Decisions"

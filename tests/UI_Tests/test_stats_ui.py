@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 import random
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -92,6 +94,48 @@ class StatsUiTests(QtTestCase):
             self.assertEqual(screen.tests_scroll.horizontalScrollBarPolicy(), Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             screen.set_repository(None)
             self.assertEqual(screen.tests_label.text(), "")
+
+    def test_d20_audit_shows_roll_mode_and_kept_die_after_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repository = SaveRepository.create_new_save(Path(directory), "Audit")
+            cases = (
+                ("Dexterity", True, False, (4, 17), "Advantage · Rolls 4, 17 (kept)"),
+                ("Wisdom", False, True, (17, 4), "Disadvantage · Rolls 17, 4 (kept)"),
+                ("Strength", False, True, (8, 8), "Disadvantage · Rolls 8 (kept), 8"),
+            )
+            for attribute, advantage, disadvantage, rolls, _ in cases:
+                result = EventApplier(repository, rng=Mock(randint=Mock(side_effect=rolls))).apply_event({
+                    "type": "D20TestRequestedEvent",
+                    "payload": {"attribute": attribute, "reason": "Test against meaningful opposition",
+                                "advantage": advantage, "disadvantage": disadvantage},
+                })
+                self.assertEqual(result.status, "applied")
+            screen = StatsScreen(playtesting_tools=True)
+            self.addCleanup(screen.close)
+            screen.set_repository(SaveRepository(repository.db_path))
+            for attribute, _, _, _, display in cases:
+                self.assertIn(f"{attribute} check: {display}", screen.tests_label.text())
+
+    def test_d20_audit_reads_older_saves_without_roll_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repository = SaveRepository.create_new_save(Path(directory), "Audit")
+            for attribute, rolls in (("Dexterity", (18, 5)), ("Wisdom", (8, 8))):
+                result = EventApplier(repository, rng=Mock(randint=Mock(side_effect=rolls))).apply_event({
+                    "type": "D20TestRequestedEvent",
+                    "payload": {"attribute": attribute, "reason": "Test under favorable conditions", "advantage": True},
+                })
+                self.assertEqual(result.status, "applied")
+            connection = sqlite3.connect(repository.db_path)
+            try:
+                with connection:
+                    connection.execute("ALTER TABLE d20_tests DROP COLUMN roll_mode")
+            finally:
+                connection.close()
+            screen = StatsScreen(playtesting_tools=True)
+            self.addCleanup(screen.close)
+            screen.set_repository(SaveRepository(repository.db_path))
+            self.assertIn("Dexterity check: Advantage · Rolls 18 (kept), 5", screen.tests_label.text())
+            self.assertIn("Wisdom check: Roll mode unknown · Rolls 8 (kept), 8", screen.tests_label.text())
 
     def test_skill_use_updates_visible_xp_progress(self):
         with tempfile.TemporaryDirectory() as directory:

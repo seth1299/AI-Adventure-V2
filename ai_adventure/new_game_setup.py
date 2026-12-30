@@ -25,7 +25,7 @@ from ai_adventure.calendar_system import (
     normalize_calendar_settings,
     resolve_starting_calendar_minute,
 )
-from ai_adventure.audio.tts_settings import normalize_tts_audio_fields
+from ai_adventure.audio.tts_settings import GEMINI_TTS_CAST_RULE, GEMINI_TTS_MODELS, normalize_tts_audio_fields
 from ai_adventure.audio.catalog import (
     distinct_audio_track_catalogs_with_ambience,
     music_track_context,
@@ -52,7 +52,8 @@ from ai_adventure.inventory_storage import NEW_GAME_STORAGE_RULE
 OPENING_SCENE_RULE = (
     "Focus on the area and immediate situation. Omit starting gear and character-sheet "
     "details unless the opening request explicitly needs them or they cause the scene. "
-    "No incidental strap adjustments, weapon touching, outfit recaps or inventory-check suggestions."
+    "No incidental strap adjustments, weapon touching, outfit recaps or inventory-check suggestions. "
+    "End at a natural handoff without asking what the player does next."
 )
 
 
@@ -560,7 +561,7 @@ def build_new_game_setup_packet(
                 "creative direction, using finalized in-world narration rather "
                 "than copying the request or exposing meta-instructions. Stay "
                 "consistent with the finalized start_location, character, world, "
-                "and player knowledge. End with the prompt in setup.turn_prompt."
+                "and player knowledge."
             ),
             "start_location": (
                 "setup.start_location_mode controls how to treat the requested "
@@ -1226,7 +1227,6 @@ def build_new_game_setup_packet(
         },
         "stats_contract": {"rules": STATS_RULE, "attributes": clean_setup["character"]["attributes"], "starting_player_level": clean_setup["starting_player_level"]},
         "fighting_contract": {"rules": STATS_RULE, "focus": clean_setup["fighting"]["focus"], "focus_instruction": FIGHTING_FOCUS_INSTRUCTIONS[clean_setup["fighting"]["focus"]]},
-        "turn_prompt": _turn_prompt_for_setup(clean_setup),
         "character_generation_guidance": _character_generation_guidance(clean_setup),
         "genre_generation_guidance": _genre_generation_guidance(clean_setup),
         "audio": {
@@ -1239,6 +1239,8 @@ def build_new_game_setup_packet(
         },
         "creative_ideas": creative_ideas,
     }
+    if clean_setup["audio"]["tts_engine"] in GEMINI_TTS_MODELS:
+        packet["requirements"]["opening_scene"] += " " + GEMINI_TTS_CAST_RULE
     if clean_setup["survival"]["enabled"]:
         packet["survival_contract"] = {
             "enabled": True,
@@ -1312,9 +1314,7 @@ def fallback_introductory_message(setup: dict[str, Any]) -> str:
     return (
         f"{character_name} begins in {location}, at the first quiet edge of a new "
         f"{style}. The immediate scene is ready, but the full AI-generated world "
-        "introduction could not be created because Gemini is not configured yet.\n\n"
-        +
-        _turn_prompt_for_setup(clean_setup)
+        "introduction could not be created because Gemini is not configured yet."
     )
 
 
@@ -1412,36 +1412,6 @@ def _normalize_start_location_mode(raw_setup: dict[str, Any]) -> str:
         return "exact"
 
     return "suggestion"
-
-
-def _turn_prompt_for_setup(clean_setup: dict[str, Any]) -> str:
-    """Builds the visible end-of-turn prompt for the narration preferences."""
-
-    narration = clean_setup.get("narration", {})
-    character = clean_setup.get("character", {})
-    tense = str(narration.get("tense", "present"))
-    style = str(narration.get("style", "second_person_limited"))
-    character_name = _clean_text(character.get("name")) or "the player character"
-
-    if tense == "past":
-        if style.startswith("first_person"):
-            return "What did I do next?"
-        if style.startswith("third_person"):
-            return f"What did {character_name} do next?"
-        return "What did you do next?"
-
-    if tense == "future":
-        if style.startswith("first_person"):
-            return "What will I do next?"
-        if style.startswith("third_person"):
-            return f"What will {character_name} do next?"
-        return "What will you do next?"
-
-    if style.startswith("first_person"):
-        return "What do I do now?"
-    if style.startswith("third_person"):
-        return f"What does {character_name} do now?"
-    return "What do you do now?"
 
 
 def _character_generation_guidance(clean_setup: dict[str, Any]) -> dict[str, str]:

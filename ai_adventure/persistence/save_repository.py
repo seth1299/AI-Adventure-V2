@@ -4636,7 +4636,9 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                 ),
             )
 
-    def list_mechanical_events(self, *, limit: int | None = None) -> list[dict[str, Any]]:
+    def list_mechanical_events(
+        self, *, limit: int | None = None, message_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         """
         Reads mechanical event history.
 
@@ -4646,13 +4648,15 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
 
         if limit is not None and limit < 0:
             raise ValueError("Event limit must be non-negative.")
+        where = " WHERE message_id = ?" if message_id is not None else ""
+        params = (message_id,) if message_id is not None else ()
         with self._connect() as connection:
             rows = connection.execute(
                 """
                 SELECT id, message_id, event_type, payload_json, status, message, created_at
                 FROM mechanical_events
-                """ + (" ORDER BY id DESC LIMIT ?" if limit is not None else " ORDER BY id ASC"),
-                (limit,) if limit is not None else (),
+                """ + where + (" ORDER BY id DESC LIMIT ?" if limit is not None else " ORDER BY id ASC"),
+                (*params, limit) if limit is not None else params,
             ).fetchall()
         if limit is not None:
             rows.reverse()
@@ -6251,6 +6255,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
                     attribute_modifier INTEGER NOT NULL,
                     skill_bonus INTEGER NOT NULL,
                     rolls_json TEXT NOT NULL,
+                    roll_mode TEXT NOT NULL DEFAULT '',
                     reason TEXT NOT NULL,
                     message_id TEXT NOT NULL DEFAULT '',
                     request_id TEXT NOT NULL UNIQUE,
@@ -6575,6 +6580,7 @@ class SaveRepository(PlayerStatsRepository, SurvivalRepository, TimedEventsRepos
             _ensure_column(connection, "skills", "attribute", "TEXT NOT NULL DEFAULT 'Intelligence'")
             _ensure_column(connection, "d20_tests", "survival_modifier", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(connection, "d20_tests", "survival_values_json", "TEXT NOT NULL DEFAULT '{}'")
+            _ensure_column(connection, "d20_tests", "roll_mode", "TEXT NOT NULL DEFAULT ''")
             _ensure_column(connection, "skills", "default_image", "TEXT NOT NULL DEFAULT ''")
             _ensure_column(
                 connection,

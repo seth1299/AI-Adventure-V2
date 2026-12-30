@@ -73,12 +73,20 @@ class StatsProgressionTests(unittest.TestCase):
             self.assertEqual(result.payload["outcome"], "success")
 
     def test_advantage_disadvantage_cancel_and_retry(self):
-        for advantage, disadvantage, expected, rolls in ((True, False, 17, (2, 17)), (False, True, 2, (2, 17)), (True, True, 9, (9,))):
+        for advantage, disadvantage, expected, rolls in (
+            (True, False, 17, (2, 17)),
+            (False, True, 2, (2, 17)),
+            (True, True, 9, (9,)),
+            (False, False, 9, (9,)),
+        ):
             result = self.event({"advantage": advantage, "disadvantage": disadvantage}, *rolls, message=str((advantage, disadvantage)))
             self.assertEqual(result.payload["roll"], expected)
-        result = self.event({"request_id": "stable-test"}, 13, message="retry")
-        result2 = self.event({"request_id": "stable-test"}, message="retry")
-        self.assertEqual(result2.payload["roll"], result.payload["roll"])
+            self.assertEqual(result.payload["rolls"], list(rolls))
+        payload = {"request_id": "stable-test", "advantage": True, "disadvantage": False}
+        result = self.event(payload, 13, 7, message="retry")
+        retried = self.event(payload, message="retry")
+        self.assertEqual(retried.payload["rolls"], result.payload["rolls"])
+        self.assertEqual(retried.payload["roll"], 13)
 
     def test_xp_bank_spending_and_training_progress(self):
         self.repo.initialize_player_stats(dict.fromkeys(ATTRIBUTES, 10), 3)

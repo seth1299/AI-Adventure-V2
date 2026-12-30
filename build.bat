@@ -70,6 +70,7 @@ if errorlevel 1 exit /b 1
     --add-data "ai_adventure\data\templates;ai_adventure\data\templates" ^
     --add-data "ai_adventure\data\reagents;ai_adventure\data\reagents" ^
     --add-data "ai_adventure\data\tutorial;ai_adventure\data\tutorial" ^
+    --add-data "ai_adventure\data\ideas;ai_adventure\data\ideas" ^
     --add-data "%APP_ICON%;ai_adventure\data" --add-data "ai_adventure\images;ai_adventure\images" ^
     --add-data "ai_adventure\audio\music_tracks;ai_adventure\audio\music_tracks" ^
     --add-data "ai_adventure\audio\sound_effects;ai_adventure\audio\sound_effects" ^
@@ -86,6 +87,7 @@ if errorlevel 1 exit /b 1
     --collect-all "espeakng_loader" ^
     --collect-all "onnxruntime" ^
     --collect-all "soundfile" ^
+    --collect-data "pocketsphinx" ^
     --hidden-import "ai_adventure.audio.tts.tts_manager" ^
     --collect-submodules "google.genai._gaos" --hidden-import "google.genai" ^
     --hidden-import "PySide6.QtCore" ^

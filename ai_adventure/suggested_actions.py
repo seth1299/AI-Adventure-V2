@@ -2,6 +2,8 @@
 import re
 from typing import Any
 
+from ai_adventure.item_names import singularize_item_name
+
 ACTION_SCHEMA = {"anyOf": [
     {"type": "object", "properties": {
         "label": {"type": "string", "maxLength": 80, "description": "Short, friendly button label, e.g. Rest and eat."},
@@ -17,8 +19,53 @@ ACTION_RULE = (
     "subject and 'will', so omit the character name, pronouns as the subject, and auxiliary verbs. "
     "Describe intent, never guaranteed success, invented dialogue, rewards, or additional "
     "unrequested actions. Keep labels and prompts faithful to the same option. "
+    "Base every option on the scene after the response and its events. Omit actions already completed "
+    "or targets already consumed, removed, or depleted. If the player just took every item from a find, "
+    "suggest using those items or looking for a new source. Only suggest collecting more when the scene "
+    "establishes more remain. "
     "Example: label='Rest and eat', prompt='take some time to rest and eat'."
 )
+
+
+_PICKUP_ACTION = re.compile(
+    r"^(?:(?:the player character|i|you|he|she|they|[\w' -]+) will )?"
+    r"(?:(?:carefully|gently|quickly)\s+)?"
+    r"(?:harvest|gather|collect|pick(?: up)?|take|retrieve|loot)\s+"
+    r"(?:(?:the|both|all|of|two|three|pair|\d+)\s+)*(.+?)[.!?]?$",
+    re.IGNORECASE,
+)
+
+
+def filter_repeated_pickups(actions: list[dict], turn_events: list[dict]) -> list[dict]:
+    """Hide direct pickups of the same items this turn already awarded."""
+    acquired = set()
+    for event in turn_events:
+        if event["status"] != "applied":
+            continue
+        payload = event["payload"]
+        if event["event_type"] in {"InventoryItemAddedEvent", "ItemAddedEvent"} and not payload.get("owner_npc_id"):
+            items = [payload]
+        elif event["event_type"] == "ContainerContentsTakenEvent":
+            items = payload.get("items", [])
+        else:
+            continue
+        for item in items:
+            for name in (item.get("item_name"), item.get("name"), item.get("basic_name")):
+                if name:
+                    acquired.add(singularize_item_name(str(name).casefold()))
+
+    def repeats_pickup(action: dict) -> bool:
+        # Prefer the submitted intent. It can distinguish a new search or a
+        # fresh source even when the shorter button label is ambiguous.
+        prompt = str(action.get("prompt") or action.get("label") or "").strip()
+        match = _PICKUP_ACTION.fullmatch(prompt)
+        if not match:
+            return False
+        target = re.sub(r"\s+(?:carefully|gently|quickly)$", "", match[1].casefold())
+        target = singularize_item_name(target)
+        return target in acquired or re.sub(r" (?:flower|blossom)$", "", target) in acquired
+
+    return [action for action in actions if not repeats_pickup(action)] if acquired else actions
 
 
 def action_prompts(raw_actions: Any) -> dict[str, str]:
@@ -72,3 +119,24 @@ def saved_actions(
         }
         for label in labels[:4] if str(label).strip()
     ]
+
+
+def strip_terminal_turn_prompt(text: str) -> str:
+    """Removes Gemini-supplied end-of-turn prompt text before app formatting."""
+
+    clean_text = str(text).strip()
+
+    if not clean_text:
+        return ""
+
+    return re.sub(
+        (
+            r"(?:\s*\n*)what\s+"
+            r"(?:do|does|did|will)\s+"
+            r"(?:you|i|[A-Za-z][^?\n]{0,80}?)\s+"
+            r"(?:(?:do\s+)?(?:now|next)|do)\?\s*$"
+        ),
+        "",
+        clean_text,
+        flags=re.IGNORECASE,
+    ).strip()

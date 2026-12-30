@@ -1008,7 +1008,7 @@ class GeminiServiceTests(unittest.TestCase):
         call = fake_client_class.last_client.interactions.calls[0]
 
         self.assertIn("The road bends into fog.", result.narrative_text)
-        self.assertIn("What do you do now?", result.narrative_text)
+        self.assertNotIn("What do you do now?", result.narrative_text)
         self.assertEqual(len(result.suggested_actions), 3)
         self.assertEqual(call["model"], "gemini-3.8-flash")
         self.assertEqual(call["response_format"][0]["mime_type"], "application/json")
@@ -2646,7 +2646,7 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertNotIn("bounty of fresh, high-quality specimens", result.narrative_text)
         self.assertNotIn("Your basket is brimming", result.narrative_text)
         self.assertNotIn("quite the collection", result.narrative_text)
-        self.assertIn("What do you do now?", result.narrative_text)
+        self.assertNotIn("What do you do now?", result.narrative_text)
 
     def test_story_request_does_not_add_inventory_for_promising_search_site(self) -> None:
         self._install_fake_genai_client(
@@ -4210,7 +4210,7 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertIn("Follow the selected Response Length mode", prompt)
         self.assertIn("Routine movement, paying a known price", prompt)
         self.assertIn("do not create coin inventory", prompt)
-        self.assertIn("must not include 'What do you do now?'", prompt)
+        self.assertIn("without asking what the player does next", prompt)
         self.assertIn("Do not speak for the player character", prompt)
         self.assertIn("continuation_request.active", prompt)
         self.assertNotIn("double-bracket", prompt)
@@ -4236,7 +4236,6 @@ class GeminiServiceTests(unittest.TestCase):
             result.narrative_text,
             (
                 "The road bends into fog.\n\n"
-                "What do you do now?\n"
                 "- Follow the road.\n"
                 "- Listen for movement."
             ),
@@ -4347,10 +4346,10 @@ class GeminiServiceTests(unittest.TestCase):
 
         self.assertEqual(
             result.narrative_text,
-            "The road bends into fog.\n\nWhat do you do now?\n- Follow the road.",
+            "The road bends into fog.\n\n- Follow the road.",
         )
 
-    def test_parse_json_response_uses_contextual_turn_prompt(self) -> None:
+    def test_parse_json_response_omits_contextual_turn_prompt(self) -> None:
         raw_text = json.dumps(
             {
                 "response": "The clue glittered under the desk.",
@@ -4373,7 +4372,7 @@ class GeminiServiceTests(unittest.TestCase):
             },
         )
 
-        self.assertIn("What did I do next?", result.narrative_text)
+        self.assertNotIn("What did I do next?", result.narrative_text)
         self.assertNotIn("What do you do now?", result.narrative_text)
 
     def test_story_response_adds_fallback_actions_and_status_event(self) -> None:
@@ -4408,7 +4407,7 @@ class GeminiServiceTests(unittest.TestCase):
             self._remove_fake_genai_client()
 
         self.assertEqual(len(result.suggested_actions), 3)
-        self.assertIn("What do you do now?", result.narrative_text)
+        self.assertNotIn("What do you do now?", result.narrative_text)
         self.assertIn("- Look around", result.narrative_text)
         self.assertEqual(result.suggested_events[0]["type"], "StatusUpdatedEvent")
         self.assertEqual(
@@ -5036,11 +5035,11 @@ class GeminiServiceTests(unittest.TestCase):
             "Crowns and moonmarks are common canal-city money.",
         )
         self.assertEqual(result.finalized_starting_currency_balance_base_units, 49)
-        self.assertIn("What do you do now?\n- Inspect the canal clock.", result.introductory_message)
+        self.assertIn("\n\n- Inspect the canal clock.", result.introductory_message)
         self.assertEqual(result.suggested_actions[0], "Inspect the canal clock.")
         self.assertEqual(result.suggested_events[0]["type"], "NpcUpsertedEvent")
 
-    def test_parse_new_game_response_uses_setup_turn_prompt(self) -> None:
+    def test_parse_new_game_response_ignores_legacy_setup_turn_prompt(self) -> None:
         raw_text = json.dumps(
             {
                 "selected_genre": "Fantasy",
@@ -5074,7 +5073,7 @@ class GeminiServiceTests(unittest.TestCase):
             setup_packet={"turn_prompt": "What does Kit do now?"},
         )
 
-        self.assertIn("What does Kit do now?", result.introductory_message)
+        self.assertNotIn("What does Kit do now?", result.introductory_message)
         self.assertNotIn("What do you do now?", result.introductory_message)
 
     def test_parse_new_game_response_synchronizes_explicit_opening_rain(self) -> None:
@@ -5323,7 +5322,7 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertNotIn("Aethelgard", combined_output)
         self.assertNotIn("unnamed place", combined_output)
         self.assertIn("sun rises over the city", result.introductory_message)
-        self.assertIn("What do you do now?\n-", result.introductory_message)
+        self.assertNotIn("What do you do now?", result.introductory_message)
         self.assertEqual(len(result.suggested_actions), 3)
 
     def test_new_game_prompt_serializes_banned_terms_once(self) -> None:

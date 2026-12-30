@@ -6,6 +6,18 @@ from typing import Any
 MINUTES_PER_DAY = 24 * 60
 DEFAULT_START_ELAPSED_MINUTES = 8 * 60
 
+STATUS_ELAPSED_TIME_RULE = (
+    "Estimate actual in-world minutes from the actions and events that happened in this response. "
+    "Consider scale, quantity, tools, skill, interruptions, and conditions. A brief exchange or "
+    "watering two nearby plants with water ready might take 1–3 minutes. Felling and stripping a "
+    "mature tree with hand tools might take hours. Use the duration justified by the scene, including "
+    "single minutes, hours, or days when warranted. Do not default to 5 or 10 minutes. Add sequential "
+    "steps, count overlapping activity once, and stop at the first unresolved decision or interruption. "
+    "For an agreed, uninterrupted time skip, use its actual duration. Exclude time already advanced "
+    "by the application, including crafting time, and passive process durations the player did not spend. "
+    "Use 0 or AUTO only when no meaningful time passes."
+)
+
 DEFAULT_CALENDAR_SETTINGS: dict[str, Any] = {
     "days_per_week": 7,
     "weeks_per_month": 4,

@@ -3,19 +3,21 @@
 from collections import OrderedDict
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QFileInfo, QSize, Qt
+from PySide6.QtCore import QEvent, QFileInfo, QSettings, QSize, Qt
 from PySide6.QtGui import QIcon, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialogButtonBox, QFileDialog, QFileSystemModel, QGridLayout,
     QLineEdit, QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolButton,
 )
 
+from ai_adventure.app.app_paths import AppPaths
 from ai_adventure.bundled_images import IMAGE_EXTENSIONS
 from ai_adventure.visual_assets import descriptive_image_stem
 
 
 _THUMBNAIL_SIZE = QSize(112, 112)
 _GRID_CELL_SIZE = QSize(144, 148)
+_LAST_FOLDER_KEY = "lastUploadFolder"
 
 
 class _ThumbnailDelegate(QStyledItemDelegate):
@@ -71,7 +73,7 @@ class _ThumbnailDelegate(QStyledItemDelegate):
 
 
 def image_picker_directory(images_dir: Path | None, save_dir: Path | None) -> str:
-    """Prefer this save's generated images, then the persistent image root."""
+    """Choose the fallback folder when no remembered upload folder is available."""
     if images_dir is not None:
         if save_dir is not None:
             grouped = images_dir / descriptive_image_stem(save_dir.name, maximum_length=96)
@@ -80,6 +82,15 @@ def image_picker_directory(images_dir: Path | None, save_dir: Path | None) -> st
         if images_dir.is_dir():
             return str(images_dir)
     return str(save_dir) if save_dir is not None else str(Path.home())
+
+
+def _image_picker_settings() -> QSettings | None:
+    try:
+        paths = AppPaths.create()
+    except OSError:
+        return None
+    root = paths.local_app_data_dir or paths.app_data_dir
+    return QSettings(str(root / "image_picker.ini"), QSettings.Format.IniFormat)
 
 
 class ImageFileDialog(QFileDialog):
@@ -95,8 +106,16 @@ class ImageFileDialog(QFileDialog):
         self.resize(960, 640)
         self.setFileMode(QFileDialog.FileMode.ExistingFile)
         self.setNameFilters(["Images (*.png *.jpg *.jpeg *.webp *.bmp)", "All Files (*)"])
-        if directory:
+        self._folder_settings = _image_picker_settings()
+        remembered = (
+            self._folder_settings.value(_LAST_FOLDER_KEY, "", type=str)
+            if self._folder_settings is not None else ""
+        )
+        if remembered and QFileInfo(remembered).isDir():
+            self.setDirectory(remembered)
+        elif directory:
             self.setDirectory(directory)
+        self.accepted.connect(self._remember_selected_folder)
         self._add_view_selector()
         address = self.findChild(QComboBox, "lookInCombo")
         if address is not None:
@@ -111,6 +130,16 @@ class ImageFileDialog(QFileDialog):
             address.installEventFilter(self)
             editor.textEdited.connect(self._address_edited)
             self.directoryEntered.connect(self._sync_address)
+
+    def _remember_selected_folder(self) -> None:
+        if self._folder_settings is None:
+            return
+        selected = self.selectedFiles()
+        if selected:
+            image = QFileInfo(selected[0])
+            if image.isFile():
+                self._folder_settings.setValue(_LAST_FOLDER_KEY, image.absolutePath())
+                self._folder_settings.sync()
 
     def _add_view_selector(self) -> None:
         view = self.findChild(QListView, "listView")

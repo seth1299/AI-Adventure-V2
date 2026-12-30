@@ -1,7 +1,8 @@
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox
 
@@ -13,6 +14,42 @@ class ImageFileDialogTests(QtTestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        settings_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(settings_dir.cleanup)
+        settings_path = str(Path(settings_dir.name) / "image_picker.ini")
+        settings = patch("ai_adventure.ui.image_file_dialog._image_picker_settings",
+                         side_effect=lambda: QSettings(settings_path, QSettings.Format.IniFormat))
+        settings.start()
+        self.addCleanup(settings.stop)
+
+    def test_upload_folder_is_shared_across_pickers_and_updates_only_on_acceptance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected_folder = root / "Portraits"
+            selected_folder.mkdir()
+            image = selected_folder / "portrait.png"
+            image.touch()
+            first = ImageFileDialog(caption="Select Character Portrait", directory=str(root))
+            first.setDirectory(str(selected_folder))
+            first.selectFile(str(image))
+            first.accept()
+            self.assertEqual(first.result(), first.DialogCode.Accepted)
+
+            second = ImageFileDialog(caption="Choose an image for the Workshop", directory=str(root))
+            self.assertEqual(Path(second.directory().absolutePath()), selected_folder)
+            second.setDirectory(str(root))
+            second.reject()
+
+            third = ImageFileDialog(directory=str(root))
+            self.assertEqual(Path(third.directory().absolutePath()), selected_folder)
+            third.reject()
+            image.unlink()
+            selected_folder.rmdir()
+            fallback = ImageFileDialog(directory=str(root))
+            self.assertEqual(Path(fallback.directory().absolutePath()), root)
+            fallback.reject()
 
     def test_paste_folder_and_file_paths_and_maximize(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -11,6 +11,7 @@ from ai_adventure.app.api_key_store import (
     ENCRYPTED_API_KEY_HEADER,
     TERMS_VERSION,
     read_api_key,
+    has_accepted_terms,
     record_terms_acceptance,
     write_api_key,
 )
@@ -37,7 +38,10 @@ class ApiKeyStoreTests(unittest.TestCase):
             receipt_path = Path(temp_dir) / "gemini_api_key_terms_acceptance.json"
             terms = "Terms revision one"
 
+            self.assertFalse(has_accepted_terms(receipt_path, terms))
             written_path = record_terms_acceptance(receipt_path, terms)
+            self.assertTrue(has_accepted_terms(receipt_path, terms))
+            self.assertFalse(has_accepted_terms(receipt_path, "Terms revision two"))
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
 
             self.assertEqual(written_path, receipt_path.resolve())

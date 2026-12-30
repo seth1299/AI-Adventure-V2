@@ -305,6 +305,23 @@ class _VisualAssetCoordinator(QObject):
         self._automatic_reuse.discard(self._request_key(repository, request))
         return True, ""
 
+    def reset_initial_upload(
+        self, repository: SaveRepository, request: VisualAssetRequest,
+    ) -> tuple[bool, str]:
+        """Remove the save's staged cache copy and restore the undecided state."""
+        target = AssetGenerationService.target_path(repository, request, self.images_dir)
+        try:
+            if not target.resolve().is_relative_to(self.images_dir.resolve()):
+                raise ValueError("Image path is outside the adventure image cache.")
+            with repository.transaction():
+                self.skip_initial_image(repository, request)
+                target.unlink(missing_ok=True)
+        except Exception:
+            LOGGER.exception("Could not reset the initial upload for %s.", request.display_name)
+            return False, "Could not reset the uploaded image."
+        self.assets_changed.emit()
+        return True, ""
+
     def skip_initial_image(
         self, repository: SaveRepository, request: VisualAssetRequest
     ) -> None:

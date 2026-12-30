@@ -8,19 +8,21 @@ import queue
 import re
 import threading
 import time
+import wave
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
 from ai_adventure.audio.narration_cache import NarrationCache
+from ai_adventure.audio.gemini_alignment import prepare_gemini_speech, split_gemini_recording
 from ai_adventure.audio.ssmd import (
     apply_ssmd_say_as_tags,
     apply_structural_pause_markers,
     normalize_tts_time_text as _normalize_plain_tts_time_text,
 )
-from ai_adventure.audio.tts_request import TTSRequest, TTSSynthesisMetrics
+from ai_adventure.audio.tts_request import TTSRequest, TTSSpeechPassage, TTSSynthesisMetrics
 from ai_adventure.audio.tts_settings import (
     DEFAULT_TTS_VOLUME_PERCENT,
     GEMINI_TTS_MODELS,
@@ -75,6 +77,7 @@ class NarrationChunk:
     sound_effects_before: tuple[str, ...] = ()
     sound_effects_after: tuple[str, ...] = ()
     is_player: bool = False
+    speaker_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -344,15 +347,20 @@ class NarrationPlayer:
             return False
 
         normalization = EnglishTextNormalization()
-        chunks = _merge_compatible_narration_chunks(
-            build_narration_chunks(
+        try:
+            chunks = build_narration_chunks(
                 text,
                 sound_effect_cues=sound_effect_cues,
                 speaker_cues=speaker_cues,
                 tts_text_transform=tts_text_transform,
                 normalization=normalization,
+                require_cue_anchors=tts_engine in GEMINI_TTS_MODELS,
             )
-        )
+        except UnresolvedNarrationCue as error:
+            LOGGER.info("Showing Gemini narration as text: %s", error)
+            return False
+        if tts_engine not in GEMINI_TTS_MODELS:
+            chunks = _merge_compatible_narration_chunks(chunks)
 
         if not chunks:
             if normalization.unsupported_unicode_characters:
@@ -438,27 +446,21 @@ class NarrationPlayer:
     ) -> None:
         """Generates audio files while earlier chunks are being played."""
 
+        if tts_engine in GEMINI_TTS_MODELS:
+            self._produce_gemini_passages(
+                session_id, _merge_gemini_passages(chunks), audio_queue, voice,
+                sample_preferences, tts_engine, recording,
+            )
+            return
+
         narration_id = uuid4().hex
         started = time.perf_counter()
-        generated = failed = muted = replayed = synthesized_characters = 0
+        generated = failed = muted = synthesized_characters = 0
         synthesis_ms = audio_ms = 0.0
         backends = set()
         models = set()
         completed = False
-        cached_chunks = None
-        recording_chunks: list[bytes] = []
         try:
-            if recording is not None:
-                # Match the visible passage and its cues independently of voice and speed settings.
-                signature = sha256(json.dumps([
-                    (chunk.display_text, chunk.sound_effects_before, chunk.sound_effects_after, chunk.is_player)
-                    for chunk in chunks
-                ]).encode("utf-8")).hexdigest()
-                cached_recording = recording.load(signature, len(chunks))
-                if cached_recording is not None:
-                    cached_model, cached_chunks = cached_recording
-                    backends.add("gemini")
-                    models.add(cached_model)
             for chunk_index, chunk in enumerate(chunks, start=1):
                 if not self._is_active_session(session_id):
                     return
@@ -475,7 +477,7 @@ class NarrationPlayer:
                         else (self.volume, self.speed)
                     )
                     audio_path = None
-                    if audible and cached_chunks is None:
+                    if audible:
                         metrics = TTSSynthesisMetrics()
                         request = TTSRequest(
                             text=chunk.tts_text,
@@ -493,7 +495,7 @@ class NarrationPlayer:
                     _delete_file(audio_path)
                     return
 
-                if audible and cached_chunks is None:
+                if audible:
                     succeeded = audio_path is not None
                     generated += int(succeeded)
                     failed += int(not succeeded)
@@ -527,17 +529,8 @@ class NarrationPlayer:
                         "failure_reason": metrics.failure_reason,
                         "error_type": metrics.error_type,
                     }})
-                    if recording is not None and audio_path is not None:
-                        try:
-                            recording_chunks.append(audio_path.read_bytes())
-                        except OSError as error:
-                            LOGGER.warning("Unable to capture narration chunk: %s", error)
-                            recording = None
-                            recording_chunks.clear()
-                elif not audible:
-                    muted += 1
                 else:
-                    replayed += 1
+                    muted += 1
 
                 queue_item = GeneratedNarrationChunk(
                     audio_path=audio_path,
@@ -545,7 +538,6 @@ class NarrationPlayer:
                     display_text=chunk.display_text,
                     sound_effects_before=chunk.sound_effects_before,
                     sound_effects_after=chunk.sound_effects_after,
-                    cached_audio=cached_chunks[chunk_index - 1] if audible and cached_chunks is not None else None,
                 )
 
                 if not self._is_active_session(session_id):
@@ -553,14 +545,10 @@ class NarrationPlayer:
                     return
                 audio_queue.put_nowait(queue_item)
             completed = self._is_active_session(session_id)
-            if completed and recording is not None and len(recording_chunks) == len(chunks):
-                recording.store(signature, tts_engine, recording_chunks)
         finally:
             status = "completed"
             if not completed:
                 status = "interrupted" if self._is_active_session(session_id) else "cancelled"
-            elif replayed:
-                status = "cached_replay"
             elif failed:
                 status = "partial" if generated else "failed"
             elif not generated:
@@ -575,16 +563,120 @@ class NarrationPlayer:
                 "unsupported_unicode_characters": unsupported_unicode_characters,
                 "chunk_count": len(chunks),
                 "generated_chunks": generated,
-                "cached_chunks": replayed,
+                "cached_chunks": 0,
                 "failed_chunks": failed,
                 "muted_chunks": muted,
-                "unprocessed_chunks": len(chunks) - generated - failed - muted - replayed,
+                "unprocessed_chunks": len(chunks) - generated - failed - muted,
                 "backends": sorted(backends),
                 "models": sorted(models),
                 "requested_engine": tts_engine,
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
                 "synthesis_ms": round(synthesis_ms, 2),
                 "audio_ms": round(audio_ms, 2),
+            }})
+            audio_queue.put_nowait(None)
+
+    def _produce_gemini_passages(
+        self, session_id: int, chunks: list[NarrationChunk],
+        audio_queue: queue.Queue[GeneratedNarrationChunk | None], voice: str,
+        sample_preferences: tuple[float, float] | None, engine: str, recording: NarrationCache | None,
+    ) -> None:
+        """Synthesize the response once, then re-use its aligned PCM for playback."""
+        started = time.perf_counter()
+        narration_id = uuid4().hex
+        metrics = TTSSynthesisMetrics(backend="gemini", model=engine)
+        audio_path = None
+        generated = replayed = 0
+        status = "text_fallback"
+        def active() -> bool:
+            return self._is_active_session(session_id)
+
+        try:
+            if not active():
+                return
+            speaker_names = {
+                key: f"speaker_{index}" for index, key in enumerate(
+                    dict.fromkeys(_gemini_speaker_key(chunk) for chunk in chunks), start=1,
+                )
+            }
+            if not speaker_names or len(speaker_names) > 2:
+                metrics.failure_reason = "unsupported_cast"
+                return
+            audible = [
+                index for index, chunk in enumerate(chunks)
+                if sample_preferences is not None or (self.player_enabled if chunk.is_player else self.narrator_enabled)
+            ]
+            if not audible:
+                status = "muted"
+                return
+            preferences = [
+                sample_preferences or ((self.player_volume, self.player_speed) if chunk.is_player
+                                       else (self.volume, self.speed))
+                for chunk in chunks
+            ]
+            signature = sha256(json.dumps(["gemini-aligned-v1", [
+                (chunk.display_text, chunk.sound_effects_before, chunk.sound_effects_after, _gemini_speaker_key(chunk))
+                for chunk in chunks
+            ]]).encode("utf-8")).hexdigest()
+            cached = recording.load(signature, len(chunks)) if recording is not None else None
+            if cached is not None:
+                metrics.model, cached_parts = cached
+                audio_by_index = {index: cached_parts[index] for index in audible}
+                replayed = len(audible)
+            else:
+                passages = tuple(TTSSpeechPassage(
+                    chunks[index].tts_text, speaker_names[_gemini_speaker_key(chunks[index])],
+                    normalize_narrator_voice_spec(chunks[index].voice_id or voice), preferences[index][1],
+                ) for index in audible)
+                prepared = [prepare_gemini_speech(part.text) for part in passages]
+                if not all(re.search(r"\w", passage) for passage in prepared):
+                    metrics.failure_reason = "empty_prepared_passage"
+                    return
+                with self._generation_lock:
+                    if not active():
+                        return
+                    audio_path = self.tts_manager.synthesize_to_file(TTSRequest(
+                        text="\n\n".join(part.text for part in passages), voice=voice, metrics=metrics,
+                        engine=engine, is_cancelled=lambda: not active(), passages=passages,
+                    ))
+                if audio_path is None or not active():
+                    return
+                generated = 1
+                parts = split_gemini_recording(audio_path.read_bytes(), prepared)
+                if not active():
+                    return
+                audio_by_index = dict(zip(audible, parts, strict=True))
+                if recording is not None and len(audible) == len(chunks):
+                    recording.store(signature, engine, parts)
+            status = "cached_replay" if replayed else "completed"
+            for index, chunk in enumerate(chunks):
+                if not active():
+                    return
+                audio_queue.put_nowait(GeneratedNarrationChunk(
+                    None, chunk.display_text, chunk.sound_effects_before, chunk.sound_effects_after,
+                    volume=preferences[index][0], cached_audio=audio_by_index.get(index),
+                ))
+        except (ImportError, RuntimeError, OSError, ValueError, EOFError, wave.Error) as error:
+            metrics.failure_reason = "alignment_unavailable"
+            LOGGER.info("Gemini narration timing could not be verified: %s", error)
+        finally:
+            _delete_file(audio_path)
+            if active() and status in {"text_fallback", "muted"}:
+                audio_queue.put_nowait(GeneratedNarrationChunk(None, "".join(chunk.display_text for chunk in chunks)))
+            elapsed = round((time.perf_counter() - started) * 1000, 2)
+            if metrics.failure_reason and active():
+                LOGGER.info("Gemini TTS request could not be played.", extra={"tts_metrics": {
+                    "event": "chunk", "narration_id": narration_id, "status": "failed",
+                    "backend": "gemini", "model": engine, "failure_reason": metrics.failure_reason,
+                }})
+            LOGGER.info("Gemini narration finished preparing playback.", extra={"tts_metrics": {
+                "event": "message", "narration_id": narration_id, "requested_engine": engine,
+                "status": status if active() else "cancelled", "chunk_count": len(chunks),
+                "generated_chunks": generated, "cached_chunks": replayed,
+                "failed_chunks": int(status == "text_fallback"), "models": [metrics.model or engine],
+                "backends": ["gemini"], "elapsed_ms": elapsed, "audio_ms": metrics.audio_ms or 0,
+                "input_characters": sum(len(chunk.display_text) for chunk in chunks),
+                "synthesized_characters": (metrics.prepared_characters or 0) if generated else 0,
             }})
             audio_queue.put_nowait(None)
 
@@ -719,6 +811,10 @@ def sanitize_narration_display_text(
     return "\n\n".join(paragraphs).strip()
 
 
+class UnresolvedNarrationCue(ValueError):
+    """A cue has no reliable place in the passage."""
+
+
 def build_narration_chunks(
     text: str,
     *,
@@ -727,6 +823,7 @@ def build_narration_chunks(
     speaker_cues: list[dict[str, str]] | None = None,
     tts_text_transform: Callable[[str], str] | None = None,
     normalization: EnglishTextNormalization | None = None,
+    require_cue_anchors: bool = False,
 ) -> list[NarrationChunk]:
     """Builds display/TTS chunks with exact effect and speaker boundaries."""
 
@@ -736,7 +833,7 @@ def build_narration_chunks(
 
     before_at: dict[int, list[str]] = {}
     after_at: dict[int, list[str]] = {}
-    speaker_ranges: list[tuple[int, int, str, bool]] = []
+    speaker_ranges: list[tuple[int, int, str, bool, str]] = []
     natural_boundaries = _natural_sentence_boundary_offsets(clean_text)
     forced_offsets = set(natural_boundaries)
     forced_offsets.update({0, len(clean_text)})
@@ -752,6 +849,8 @@ def build_narration_chunks(
         if not filename or not anchor_text or position not in {"before", "after"}:
             continue
         if clean_text.count(anchor_text) != 1:
+            if require_cue_anchors:
+                raise UnresolvedNarrationCue("A sound effect has no unique anchor in the response.")
             LOGGER.warning(
                 "Skipped narration sound cue %r because its anchor is not unique.",
                 filename,
@@ -780,6 +879,8 @@ def build_narration_chunks(
         )
         voice_id = str(raw_cue.get("voice_id", "") or "").strip()
         if not anchor_text or not voice_id or clean_text.count(anchor_text) != 1:
+            if require_cue_anchors:
+                raise UnresolvedNarrationCue("A speaker cue has no unique anchor or assigned voice.")
             LOGGER.warning(
                 "Skipped narration speaker cue because its anchor is not unique "
                 "or its voice ID is missing."
@@ -787,13 +888,15 @@ def build_narration_chunks(
             continue
         start = clean_text.index(anchor_text)
         end = start + len(anchor_text)
-        if any(start < existing_end and end > existing_start for existing_start, existing_end, _, _ in speaker_ranges):
+        if any(start < existing_end and end > existing_start for existing_start, existing_end, *_ in speaker_ranges):
+            if require_cue_anchors:
+                raise UnresolvedNarrationCue("Two speaker cues overlap.")
             LOGGER.warning("Skipped overlapping narration speaker cue %r.", anchor_text)
             continue
         is_player = raw_cue.get("speaker_role") == "player" or str(
             raw_cue.get("speaker_id", "")
         ).casefold() in {"player", "player_character"}
-        speaker_ranges.append((start, end, voice_id, is_player))
+        speaker_ranges.append((start, end, voice_id, is_player, str(raw_cue.get("speaker_id") or voice_id)))
         forced_offsets.update({start, end})
 
     ranges = _narration_chunk_ranges(
@@ -808,15 +911,15 @@ def build_narration_chunks(
         if not spoken_text:
             if chunks:
                 previous = chunks[-1]
-                chunks[-1] = NarrationChunk(
+                chunks[-1] = replace(
+                    previous,
                     display_text=previous.display_text + display_text,
-                    tts_text=previous.tts_text,
-                    voice_id=previous.voice_id,
-                    is_player=previous.is_player,
-                    sound_effects_before=previous.sound_effects_before,
-                    sound_effects_after=previous.sound_effects_after,
                 )
             continue
+        voice_id, is_player, speaker_id = next(
+            ((voice, player, speaker) for left, right, voice, player, speaker in speaker_ranges
+             if start >= left and end <= right), ("", False, ""),
+        )
         chunks.append(
             NarrationChunk(
                 display_text=display_text,
@@ -825,18 +928,9 @@ def build_narration_chunks(
                     if tts_text_transform is not None
                     else spoken_text
                 ),
-                voice_id=next(
-                    (
-                        voice_id
-                        for speaker_start, speaker_end, voice_id, _is_player in speaker_ranges
-                        if start >= speaker_start and end <= speaker_end
-                    ),
-                    "",
-                ),
-                is_player=next(
-                    (is_player for speaker_start, speaker_end, _voice, is_player in speaker_ranges
-                     if start >= speaker_start and end <= speaker_end), False,
-                ),
+                voice_id=voice_id,
+                is_player=is_player,
+                speaker_id=speaker_id,
                 sound_effects_before=tuple(before_at.get(start, ())),
                 sound_effects_after=tuple(after_at.get(end, ())),
             )
@@ -845,25 +939,17 @@ def build_narration_chunks(
     if chunks:
         if before_at.get(len(clean_text)):
             last = chunks[-1]
-            chunks[-1] = NarrationChunk(
-                display_text=last.display_text,
-                tts_text=last.tts_text,
-                voice_id=last.voice_id,
-                is_player=last.is_player,
-                sound_effects_before=last.sound_effects_before,
+            chunks[-1] = replace(
+                last,
                 sound_effects_after=(
                     last.sound_effects_after + tuple(before_at[len(clean_text)])
                 ),
             )
         if after_at.get(0):
             first = chunks[0]
-            chunks[0] = NarrationChunk(
-                display_text=first.display_text,
-                tts_text=first.tts_text,
-                voice_id=first.voice_id,
-                is_player=first.is_player,
+            chunks[0] = replace(
+                first,
                 sound_effects_before=tuple(after_at[0]) + first.sound_effects_before,
-                sound_effects_after=first.sound_effects_after,
             )
     return chunks
 
@@ -1040,6 +1126,41 @@ def _delete_file(path: str | Path | None) -> None:
         Path(path).unlink(missing_ok=True)
     except Exception as error:
         LOGGER.warning("Failed to delete generated narration file %s: %s", path, error)
+
+
+def _gemini_speaker_key(chunk: NarrationChunk) -> tuple[str, str, bool]:
+    return chunk.speaker_id, chunk.voice_id, chunk.is_player
+
+
+def _merge_gemini_passages(chunks: list[NarrationChunk]) -> list[NarrationChunk]:
+    """Keep boundaries only where playback changes speaker or fires an effect."""
+    merged: list[NarrationChunk] = []
+    leading = ""
+    leading_effects: tuple[str, ...] = ()
+    for chunk in chunks:
+        if not re.search(r"\w", prepare_gemini_speech(chunk.tts_text)):
+            effects = chunk.sound_effects_before + chunk.sound_effects_after
+            if merged:
+                previous = merged[-1]
+                merged[-1] = replace(previous, display_text=previous.display_text + chunk.display_text,
+                                     sound_effects_after=previous.sound_effects_after + effects)
+            else:
+                leading += chunk.display_text
+                leading_effects += effects
+            continue
+        if leading or leading_effects:
+            chunk = replace(chunk, display_text=leading + chunk.display_text,
+                            sound_effects_before=leading_effects + chunk.sound_effects_before)
+            leading, leading_effects = "", ()
+        if (merged and _gemini_speaker_key(merged[-1]) == _gemini_speaker_key(chunk)
+                and not merged[-1].sound_effects_after and not chunk.sound_effects_before):
+            previous = merged[-1]
+            merged[-1] = replace(previous, display_text=previous.display_text + chunk.display_text,
+                                 tts_text=f"{previous.tts_text} {chunk.tts_text}",
+                                 sound_effects_after=chunk.sound_effects_after)
+        else:
+            merged.append(chunk)
+    return merged or chunks
 
 
 def _merge_compatible_narration_chunks(

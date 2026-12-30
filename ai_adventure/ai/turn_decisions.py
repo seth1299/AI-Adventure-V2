@@ -22,9 +22,9 @@ DIFFICULTIES = {
     "extreme": "DC 30, near the limit of what is possible",
 }
 ROLL_CIRCUMSTANCES = {
-    "normal": "Ordinary conditions, or benefits and hindrances cancel out",
-    "advantage": "A specific established circumstance gives a decisive benefit",
-    "disadvantage": "A specific established circumstance gives a decisive hindrance",
+    "normal": "No material situational factor, or both an advantage and a disadvantage apply. Roll one d20.",
+    "advantage": "An established circumstance materially helps this test, such as timely aid or useful leverage. Roll two d20s and keep the higher.",
+    "disadvantage": "An established circumstance materially hinders this test, such as poor visibility when sight matters. Roll two d20s and keep the lower.",
 }
 CHECK_THRESHOLD = 0.65
 CONTEXT_THRESHOLD = 0.55
@@ -53,7 +53,7 @@ def plan_turn(api_key: str, contents: str, packet: dict, *, routine_command: boo
         if str(skill.get("name") or "").strip()
     }
     skill_options = {
-        key: f"{skill['name']} ({skill.get('attribute') or 'no saved attribute'}). {skill.get('description') or ''}"
+        key: f"{skill['name']} (level {skill.get('level', 1)}, {skill.get('attribute') or 'no saved attribute'}). {skill.get('description') or ''}"
         for key, skill in known_skills.items()
     }
     test_questions = []
@@ -79,19 +79,27 @@ def plan_turn(api_key: str, contents: str, packet: dict, *, routine_command: boo
             prefix = f"action_{index}_{kind}"
             test = f"{kind} for {subject} ({description})"
             questions[f"{prefix}_required"] = yes_no(
-                f"Does the game need to resolve a D20 {test} before narration? Judge the action if its stated condition holds.",
-                "A distinct roll materially affects the action in the established scene. A Retcon may need a missed check.",
+                f"Does the game need to resolve a D20 {test} before narration? Judge the action if its stated condition holds. "
+                "The player's request to roll does not establish a need or a hazard.",
+                "A distinct roll materially affects an uncertain outcome with meaningful stakes in the established scene. "
+                "A Retcon may need a missed check.",
                 "A routine action, ordinary speech, hypothetical, presumed access, or a roll already resolved. "
+                "Also choose no for a trivial task the character's skill makes straightforward, or a trap-only "
+                "inspection of a container saved as trap-free. Do not imagine a trap or other hazard to justify rolling. "
                 "Do not count the same uncertainty as both a check and an attack or save.",
             )
             questions[f"{prefix}_attribute"] = choice(
                 f"Which attribute governs the D20 {test} if it is needed?", dict.fromkeys(ATTRIBUTES, ""),
             )
             questions[f"{prefix}_difficulty"] = choice(
-                f"What is the difficulty of the D20 {test}, independent of player bonuses?", DIFFICULTIES,
+                f"What is the baseline difficulty of the D20 {test}, independent of player bonuses and roll circumstance?",
+                DIFFICULTIES,
             )
             questions[f"{prefix}_circumstance"] = choice(
-                f"Which established circumstance applies to the D20 {test}?", ROLL_CIRCUMSTANCES,
+                f"Should the player have situational Advantage, Disadvantage, or a normal roll for the D20 {test}? "
+                "Use the established circumstances of this action. Do not invent conditions or count them twice "
+                "through the difficulty, skill bonus, or survival modifier.",
+                ROLL_CIRCUMSTANCES,
             )
             skill_keys = add_catalog_questions(
                 questions, f"{prefix}_skill", f"Which available trained skill directly applies to the D20 {test}?",
@@ -117,11 +125,11 @@ def plan_turn(api_key: str, contents: str, packet: dict, *, routine_command: boo
             "action_index": action["action_index"], "attribute": attribute, "test_kind": kind,
             "reason": reason,
             "difficulty": answers[f"{prefix}_difficulty"].choice,
+            "advantage": circumstance == "advantage",
+            "disadvantage": circumstance == "disadvantage",
         }
         if skill:
             check["skill_name"] = skill["name"]
-        if circumstance != "normal":
-            check[circumstance] = True
         checks.append(check)
     conditions = []
     for index, keys in condition_questions:
